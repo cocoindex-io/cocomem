@@ -1,0 +1,248 @@
+"""Run the daemon at login: a launchd agent on macOS, a systemd user unit on Linux.
+
+The service only keeps ``cocomem run-daemon`` running. That the daemon is supervised is
+recorded in ``settings.yml`` (``daemon.supervised``), which is what clients read: under a
+supervisor a client never starts a daemon itself.
+"""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import subprocess
+import sys
+from pathlib import Path
+
+from cocomem.paths import ENV_DIR, Paths
+from cocomem.settings import SettingsError, load_settings, save_settings
+
+SERVICE_LABEL = "io.cocoindex.cocomem"
+SYSTEMD_UNIT = "cocomem.service"
+
+
+class ServiceError(RuntimeError):
+    """The login service could not be installed or removed."""
+
+
+def _platform() -> str:
+    return sys.platform
+
+
+def launchd_plist_path() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{SERVICE_LABEL}.plist"
+
+
+def systemd_unit_path() -> Path:
+    return Path.home() / ".config" / "systemd" / "user" / SYSTEMD_UNIT
+
+
+def service_path() -> Path:
+    """Where this platform's unit file is."""
+    platform = _platform()
+    if platform == "darwin":
+        return launchd_plist_path()
+    if platform.startswith("linux"):
+        return systemd_unit_path()
+    raise ServiceError(f"A login service is not supported on {platform}.")
+
+
+def service_installed() -> bool:
+    try:
+        return service_path().exists()
+    except ServiceError:
+        return False
+
+
+def service_hint() -> str:
+    """One sentence on how to look at the service, for a message about a missing daemon."""
+    if _platform() == "darwin":
+        look = f"launchctl print gui/{os.getuid()}/{SERVICE_LABEL}"
+    else:
+        look = f"systemctl --user status {SYSTEMD_UNIT}"
+    return (
+        f"If it runs as a login service, check it with: {look}. "
+        "To stop running it as a service: cocomem daemon uninstall"
+    )
+
+
+def service_command() -> list[str]:
+    return [sys.executable, "-m", "cocomem", "run-daemon"]
+
+
+def service_environment() -> dict[str, str]:
+    """The environment the service passes on: where the state is, and where programs are."""
+    env: dict[str, str] = {}
+    home = os.environ.get(ENV_DIR)
+    if home:
+        env[ENV_DIR] = str(Path(home).expanduser().absolute())
+    path = os.environ.get("PATH")
+    if path:
+        env["PATH"] = path  # a login service starts with a short PATH, without git
+    return env
+
+
+# --- unit text -----------------------------------------------------------------------------
+
+
+def launchd_plist(command: list[str], environment: dict[str, str], paths: Paths) -> str:
+    """The text of the launchd agent."""
+    job: dict[str, object] = {
+        "Label": SERVICE_LABEL,
+        "ProgramArguments": list(command),
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ProcessType": "Background",
+        "WorkingDirectory": str(paths.home),
+        # The daemon sends its own output to the log. These catch what is printed before
+        # it gets that far, such as an import error.
+        "StandardOutPath": str(paths.daemon_log),
+        "StandardErrorPath": str(paths.daemon_log),
+    }
+    if environment:
+        job["EnvironmentVariables"] = dict(environment)
+    return plistlib.dumps(job, sort_keys=False).decode("utf-8")
+
+
+def _systemd_quote(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def systemd_unit(command: list[str], environment: dict[str, str], paths: Paths) -> str:
+    """The text of the systemd user unit."""
+    # In ExecStart, % starts a specifier and $ a variable.
+    exec_start = " ".join(
+        _systemd_quote(part.replace("%", "%%").replace("$", "$$")) for part in command
+    )
+    lines = [
+        "[Unit]",
+        "Description=cocomem daemon: indexes the session history of coding agents",
+        # Restart for ever: without this, five quick restarts leave the unit failed.
+        "StartLimitIntervalSec=0",
+        "",
+        "[Service]",
+        "Type=simple",
+        f"ExecStart={exec_start}",
+        f"WorkingDirectory={paths.home}",
+        "Restart=always",
+        "RestartSec=1",
+    ]
+    for key, value in environment.items():
+        assignment = f"{key}={value}".replace("%", "%%")
+        lines.append(f"Environment={_systemd_quote(assignment)}")
+    lines += ["", "[Install]", "WantedBy=default.target", ""]
+    return "\n".join(lines)
+
+
+# --- install and uninstall -----------------------------------------------------------------
+
+
+def _run(command: list[str], *, check: bool) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+    except OSError as e:
+        if not check:
+            return subprocess.CompletedProcess(command, 127, "", str(e))
+        raise ServiceError(f"could not run {command[0]}: {e}") from e
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise ServiceError(
+            f"`{' '.join(command)}` failed with status {result.returncode}: {detail}"
+        )
+    return result
+
+
+def _launchd_domain() -> str:
+    return f"gui/{os.getuid()}"
+
+
+def _load(unit: Path) -> None:
+    if _platform() == "darwin":
+        # A second bootstrap of a loaded agent fails, so unload an earlier one first.
+        _run(["launchctl", "bootout", f"{_launchd_domain()}/{SERVICE_LABEL}"], check=False)
+        _run(["launchctl", "bootstrap", _launchd_domain(), str(unit)], check=True)
+    else:
+        _run(["systemctl", "--user", "daemon-reload"], check=True)
+        _run(["systemctl", "--user", "enable", "--now", SYSTEMD_UNIT], check=True)
+
+
+def _unload() -> None:
+    if _platform() == "darwin":
+        _run(["launchctl", "bootout", f"{_launchd_domain()}/{SERVICE_LABEL}"], check=False)
+    else:
+        _run(["systemctl", "--user", "disable", "--now", SYSTEMD_UNIT], check=False)
+
+
+def _set_supervised(paths: Paths, value: bool) -> None:
+    settings = load_settings(paths)
+    if settings.daemon.supervised != value:
+        settings.daemon.supervised = value
+        save_settings(paths, settings)
+
+
+def _service_name() -> str:
+    return (
+        f"launchd agent {SERVICE_LABEL}"
+        if _platform() == "darwin"
+        else f"systemd user unit {SYSTEMD_UNIT}"
+    )
+
+
+def install_service(paths: Paths) -> list[str]:
+    """Run the daemon as a login service from now on. Returns lines that say what was done.
+
+    The order matters: stop the daemon while clients may still start one, mark it as
+    supervised so that no client starts another, then hand it to the supervisor.
+    """
+    from cocomem.daemon import client
+
+    unit = service_path()
+    load_settings(paths)  # fail before anything is changed when cocomem is not set up
+    if _platform() == "darwin":
+        text = launchd_plist(service_command(), service_environment(), paths)
+    else:
+        text = systemd_unit(service_command(), service_environment(), paths)
+
+    client.stop_running_daemon(paths)
+    _set_supervised(paths, True)
+    try:
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text(text, encoding="utf-8")
+        _load(unit)
+    except (ServiceError, OSError) as e:
+        # Supervised with no supervisor would leave every client waiting for a daemon.
+        _unload()
+        unit.unlink(missing_ok=True)
+        _set_supervised(paths, False)
+        if isinstance(e, ServiceError):
+            raise
+        raise ServiceError(f"could not write {unit}: {e}") from e
+    return [
+        f"Wrote {unit}",
+        f"The daemon now runs at login, as the {_service_name()}.",
+    ]
+
+
+def uninstall_service(paths: Paths) -> list[str]:
+    """Stop running the daemon as a login service. Returns lines that say what was done."""
+    from cocomem.daemon import client
+
+    unit = service_path()
+    installed = unit.exists()
+    _unload()
+    unit.unlink(missing_ok=True)
+    if _platform() != "darwin":
+        _run(["systemctl", "--user", "daemon-reload"], check=False)
+    try:
+        _set_supervised(paths, False)
+    except SettingsError:
+        pass  # no settings, or settings that cannot be read: nothing to clear
+    # The supervisor stops its daemon when the unit is unloaded. Make sure none is left;
+    # the next command starts one in the normal way.
+    client.stop_running_daemon(paths)
+    if not installed:
+        return ["The login service was not installed."]
+    return [
+        f"Removed {unit}",
+        "The daemon no longer runs at login. The next cocomem command starts it.",
+    ]
