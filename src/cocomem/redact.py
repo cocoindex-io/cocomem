@@ -19,8 +19,9 @@ _PRIVATE_KEY = re.compile(
 )
 
 # Each token pattern starts with its literal prefix, so the regex engine can skip to it.
-# The look-behind after the prefix rejects a match in the middle of a word ("task-...").
-_SK_TOKEN = re.compile(r"sk-(?<![A-Za-z0-9_-]sk-)[A-Za-z0-9_-]{20,}")
+# The look-behind after the prefix rejects a match that starts inside a word ("task-...").
+# A key holds a digit; a hyphenated name that starts with "sk-" need not.
+_SK_TOKEN = re.compile(r"sk-(?<![A-Za-z0-9]sk-)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}")
 _GITHUB_TOKEN = re.compile(
     r"gh(?<![A-Za-z0-9_]gh)[pousr]_[A-Za-z0-9]{30,}"
     r"|github_pat_(?<![A-Za-z0-9_]github_pat_)[A-Za-z0-9_]{30,}"

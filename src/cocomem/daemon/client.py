@@ -14,7 +14,6 @@ import fcntl
 import json
 import os
 import signal
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -24,13 +23,12 @@ from dataclasses import dataclass, field
 from multiprocessing.connection import Client, Connection
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import quote
 
 import msgspec
 
 from cocomem import __version__
-from cocomem.daemon import protocol
-from cocomem.paths import FILE_MODE, Paths, get_paths, write_private
+from cocomem.daemon import files, protocol
+from cocomem.paths import ENV_DIR, FILE_MODE, Paths, get_paths, write_private
 from cocomem.settings import Settings, SettingsError, is_supervised, load_settings
 from cocomem.settings import settings_mtime_us as _settings_mtime_us
 
@@ -108,7 +106,9 @@ class Readiness:
 
     reached: bool
     phase: str | None = None  # None when the daemon was not reached
-    warnings: list[str] = field(default_factory=list)  # to show whether reached or not
+    # To show, whether the daemon was reached or not. With the ``failed`` phase, one of
+    # them says why the daemon indexes nothing more.
+    warnings: list[str] = field(default_factory=list)
     error: str | None = None  # why the daemon was not reached, in one line
     status: protocol.StatusOk | None = None
 
@@ -179,13 +179,6 @@ def _read_pid_file(paths: Paths) -> _PidEntry | None:
         return None
 
 
-def _read_last_exit(paths: Paths) -> str | None:
-    try:
-        return paths.last_exit.read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None
-
-
 def _daemon_lock_is_free(paths: Paths) -> bool:
     """True when no daemon is alive.
 
@@ -253,10 +246,15 @@ _VERSION = "version"
 _SETTINGS = "settings"
 
 
-def _try_connect(
-    paths: Paths, timeout_s: float = HANDSHAKE_TIMEOUT_S
-) -> _Reached | _Garbled | None:
-    """Connect and handshake once. None when nothing answers. Never starts a daemon."""
+def _try_connect(paths: Paths, timeout_s: float | None = None) -> _Reached | _Garbled | None:
+    """Connect and handshake once. None when nothing answers. Never starts a daemon.
+
+    Raises :class:`DaemonError` when something takes the connection and does not answer
+    within ``timeout_s`` (``HANDSHAKE_TIMEOUT_S`` when None): a daemon that hangs is not
+    one that is gone, and no other can be started beside it.
+    """
+    if timeout_s is None:
+        timeout_s = HANDSHAKE_TIMEOUT_S
     try:
         conn = Client(str(paths.daemon_socket), family="AF_UNIX")
     except OSError:
@@ -353,8 +351,11 @@ def _note_vanished(paths: Paths, state: _ClientState) -> None:
     instance_id, state.reached_instance = state.reached_instance, None
     if instance_id is None:
         return
-    if _read_last_exit(paths) == instance_id:
-        return  # it stopped on purpose: a stop request, a signal, or the idle stop
+    if instance_id in files.read_exits(paths):
+        # It stopped on purpose: a stop request, a signal, or the idle stop. Other daemons
+        # may have come and gone since this process reached it, so the last exit alone
+        # would not tell.
+        return
     state.crash_streak += 1
     if state.crash_streak >= MAX_CRASHES:
         raise DaemonCrashLoopError(
@@ -422,6 +423,8 @@ def _spawn(paths: Paths, state: _ClientState) -> subprocess.Popen[bytes]:
             # Not the caller's directory: the daemon outlives it, and Python would look
             # there for modules.
             cwd=str(paths.home),
+            # The daemon must serve this state directory, whatever the variable holds here.
+            env={**os.environ, ENV_DIR: str(paths.home)},
         )
     except OSError as e:
         raise DaemonStartError(f"The cocomem daemon could not be started ({e}).") from e
@@ -652,14 +655,16 @@ def request_rebuild(paths: Paths | None = None, timeout_s: float = 120.0) -> pro
             outcome = _try_connect(paths)
         except DaemonError:
             outcome = None
+        reported = ""
         if isinstance(outcome, _Reached):
             outcome.conn.close()
             instance: str | None = outcome.handshake.instance_id
-            old_store_id = outcome.handshake.store_id
+            reported = outcome.handshake.store_id
         else:
             entry = _read_pid_file(paths)
             instance = entry.instance_id if entry is not None else None
-            old_store_id = _read_store_id(paths)
+        # A daemon that still checks its store reports no id yet; the file has it.
+        old_store_id = reported or files.read_store_id(paths.store_db)
         # Written before the stop, so a daemon that a supervisor starts at once sees it.
         write_private(paths.rebuild_marker, "requested by reindex\n")
         if instance is not None:
@@ -670,7 +675,8 @@ def request_rebuild(paths: Paths | None = None, timeout_s: float = 120.0) -> pro
                 handshake = connection.handshake
             if handshake.store_id and handshake.store_id != old_store_id:
                 return handshake
-            if paths.rebuild_marker.exists() and stale_stops < 2:
+            # No id yet: this daemon checks or rebuilds the store now. Wait for it.
+            if handshake.store_id and paths.rebuild_marker.exists() and stale_stops < 2:
                 # This daemon checked the store before the marker was written.
                 stale_stops += 1
                 _stop_instance(paths, state, handshake.instance_id)
@@ -681,20 +687,6 @@ def request_rebuild(paths: Paths | None = None, timeout_s: float = 120.0) -> pro
                     f"See {paths.daemon_log}"
                 )
             time.sleep(0.2)
-
-
-def _read_store_id(paths: Paths) -> str:
-    try:
-        conn = sqlite3.connect(f"file:{quote(str(paths.store_db))}?mode=ro", uri=True, timeout=1.0)
-    except sqlite3.Error:
-        return ""
-    try:
-        row = conn.execute("SELECT value FROM meta WHERE key = 'store_id'").fetchone()
-        return str(row[0]) if row else ""
-    except sqlite3.Error:
-        return ""
-    finally:
-        conn.close()
 
 
 # --- requests ------------------------------------------------------------------------------
@@ -788,4 +780,11 @@ def ensure_ready(paths: Paths | None = None, *, timeout_s: float = 10.0) -> Read
         error = str(e).split("\n", 1)[0] or type(e).__name__
         warnings = take_warnings(paths) if paths is not None else []
         return Readiness(reached=False, warnings=warnings, error=error)
-    return Readiness(reached=True, phase=reply.phase, warnings=take_warnings(paths), status=reply)
+    warnings = take_warnings(paths)
+    if reply.phase == protocol.PHASE_FAILED:
+        reason = reply.errors[0] if reply.errors else "no reason given"
+        warnings.append(
+            f"The cocomem daemon stopped indexing, so results may be out of date: {reason}. "
+            f"See {paths.daemon_log}, or run: cocomem daemon restart"
+        )
+    return Readiness(reached=True, phase=reply.phase, warnings=warnings, status=reply)

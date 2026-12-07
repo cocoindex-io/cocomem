@@ -41,7 +41,9 @@ Issues = "https://github.com/cocoindex-io/cocomem/issues"
 
 # Until CocoIndex has a release with the debounce option of walk_dir (cocoindex#2899) and the
 # FTS5 and index support of the SQLite target (cocoindex#2900), cocomem is built against
-# CocoIndex's main branch.
+# CocoIndex's main branch. The lower bound of `cocoindex` in `dependencies` is older than
+# that: raise it to that release when it exists, and remove this source. Until then
+# `pipeline.check_cocoindex` refuses, at daemon start, a CocoIndex that lacks either one.
 [tool.uv.sources]
 cocoindex = { git = "https://github.com/cocoindex-io/cocoindex", rev = "e393f8b5" }
 

@@ -4,8 +4,10 @@ Every daemon that a test starts runs this command line, which ends with the test
 ``COCOMEM_DIR``. So the daemons of one test can be counted, and killed in teardown, by
 their command line.
 
-Most tests run the daemon with :class:`FakePipeline` in place of the CocoIndex app. The
-daemon process imports this module for it, through ``COCOMEM_TEST_PIPELINE``.
+The command line runs :func:`run_test_daemon` of this module: the real ``run_daemon``, with
+:class:`FakePipeline` in place of the CocoIndex app unless the test asks for the real one.
+What a test wants of its daemons it says in the environment variables below, which only
+this module reads. The package has no code that is there for the tests.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import fcntl
 import json
 import os
 import re
+import resource
 import signal
 import subprocess
 import sys
@@ -28,7 +31,8 @@ from typing import Any
 
 import pytest
 
-from cocomem.daemon import client, protocol, server
+from cocomem import schema
+from cocomem.daemon import client, files, protocol, server
 from cocomem.paths import Paths
 from cocomem.settings import (
     DaemonSettings,
@@ -39,13 +43,40 @@ from cocomem.settings import (
 )
 
 TESTS_DIR = Path(__file__).resolve().parent
-DAEMON_CODE = "from cocomem.daemon.server import run_daemon; run_daemon()"
+DAEMON_CODE = (
+    "import sys; sys.path.insert(0, sys.argv[1]); "
+    "import daemon_helpers; daemon_helpers.run_test_daemon()"
+)
+
+# Read by run_test_daemon, in the daemon process.
+ENV_REAL_PIPELINE = "COCOMEM_TEST_REAL_PIPELINE"  # run the CocoIndex app, not FakePipeline
+ENV_VERSION = "COCOMEM_TEST_VERSION"  # the version the daemon reports
+ENV_STORE_CHECK_S = "COCOMEM_TEST_STORE_CHECK_S"  # how long the store check takes
+ENV_HANDSHAKE_S = "COCOMEM_TEST_HANDSHAKE_S"  # how long the daemon waits for a handshake
+ENV_NOFILE = "COCOMEM_TEST_NOFILE"  # the daemon's limit of open file descriptors
 
 # Read by FakePipeline, in the daemon process.
 ENV_SCAN_S = "COCOMEM_TEST_SCAN_S"  # how long the first scan takes
 ENV_FACTORY_S = "COCOMEM_TEST_FACTORY_S"  # how long creating the pipeline takes
 ENV_CRASH_AFTER_S = "COCOMEM_TEST_CRASH_AFTER_S"  # die this long after the pipeline started
+ENV_FAIL_AFTER_S = "COCOMEM_TEST_FAIL_AFTER_S"  # the live update fails this long after it
 ENV_STOP_HANGS = "COCOMEM_TEST_STOP_HANGS"  # stop() never returns
+
+ALL_ENV = (
+    ENV_REAL_PIPELINE,
+    ENV_VERSION,
+    ENV_STORE_CHECK_S,
+    ENV_HANDSHAKE_S,
+    ENV_NOFILE,
+    ENV_SCAN_S,
+    ENV_FACTORY_S,
+    ENV_CRASH_AFTER_S,
+    ENV_FAIL_AFTER_S,
+    ENV_STOP_HANGS,
+)
+
+# What FakePipeline.failure() says after ENV_FAIL_AFTER_S.
+FAKE_FAILURE = "RuntimeError: the fake live update broke"
 
 # Written by FakePipeline.stop(): whether the rebuild marker was there at that moment.
 STOP_RECORD = "test_stop_record"
@@ -64,6 +95,8 @@ class FakePipeline:
         self._sources = settings.enabled_specs()
         self._scan_s = float(os.environ.get(ENV_SCAN_S, "0.05"))
         self._ready = asyncio.Event()
+        self._failure: str | None = None
+        self._changed = asyncio.Event()  # the scan ended, or the update failed
         self._tasks: list[asyncio.Future[None]] = []
 
     @property
@@ -72,7 +105,12 @@ class FakePipeline:
 
     @property
     def phase(self) -> str:
+        if self._failure is not None:
+            return protocol.PHASE_FAILED
         return protocol.PHASE_LIVE if self._ready.is_set() else protocol.PHASE_SCANNING
+
+    def failure(self) -> str | None:
+        return self._failure
 
     async def start(self) -> None:
         print("fake pipeline: printed to stdout", flush=True)
@@ -80,21 +118,31 @@ class FakePipeline:
         crash_after = os.environ.get(ENV_CRASH_AFTER_S)
         if crash_after:
             self._tasks.append(asyncio.ensure_future(self._crash(float(crash_after))))
+        fail_after = os.environ.get(ENV_FAIL_AFTER_S)
+        if fail_after:
+            self._tasks.append(asyncio.ensure_future(self._fail(float(fail_after))))
 
     async def _scan(self) -> None:
         await asyncio.sleep(self._scan_s)
         self._ready.set()
+        self._changed.set()
 
     async def _crash(self, delay_s: float) -> None:
         await asyncio.sleep(delay_s)
         os._exit(1)
 
+    async def _fail(self, delay_s: float) -> None:
+        await asyncio.sleep(delay_s)
+        self._failure = FAKE_FAILURE
+        self._changed.set()
+
     async def wait_ready(self, timeout_s: float) -> bool:
-        try:
-            await asyncio.wait_for(self._ready.wait(), timeout=timeout_s)
-            return True
-        except TimeoutError:
-            return False
+        if self._failure is None:
+            try:
+                await asyncio.wait_for(self._changed.wait(), timeout=timeout_s)
+            except TimeoutError:
+                return False
+        return self._failure is None
 
     async def stop(self) -> None:
         seen = MARKER_PRESENT if self._paths.rebuild_marker.exists() else MARKER_ABSENT
@@ -105,7 +153,8 @@ class FakePipeline:
             await asyncio.sleep(3600)
 
     def recent_errors(self) -> list[str]:
-        return []
+        # As the real pipeline: what failed is also among the recent errors.
+        return [FAKE_FAILURE] if self._failure is not None else []
 
     def source_errors(self) -> dict[str, str]:
         return {
@@ -121,6 +170,30 @@ class FakePipeline:
 def fake_pipeline(paths: Paths, settings: Settings) -> FakePipeline:
     time.sleep(float(os.environ.get(ENV_FACTORY_S, "0")))
     return FakePipeline(paths, settings)
+
+
+def run_test_daemon() -> None:
+    """The body of a test daemon process: ``run_daemon``, set up as the test asked."""
+    version = os.environ.get(ENV_VERSION)
+    if version:
+        server.__version__ = version
+    handshake_s = os.environ.get(ENV_HANDSHAKE_S)
+    if handshake_s:
+        server._HANDSHAKE_TIMEOUT_S = float(handshake_s)
+    store_check_s = float(os.environ.get(ENV_STORE_CHECK_S, "0"))
+    if store_check_s:
+        ensure_store = schema.ensure_store
+
+        def slow_ensure_store(paths: Paths) -> schema.StoreState:
+            time.sleep(store_check_s)
+            return ensure_store(paths)
+
+        schema.ensure_store = slow_ensure_store
+    nofile = os.environ.get(ENV_NOFILE)
+    if nofile:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (int(nofile), int(nofile)))
+    real = bool(os.environ.get(ENV_REAL_PIPELINE))
+    server.run_daemon(pipeline_factory=None if real else fake_pipeline)
 
 
 # --- settings ------------------------------------------------------------------------------
@@ -157,7 +230,9 @@ def write_settings(
 
 
 def daemon_command_for(paths: Paths) -> list[str]:
-    return [sys.executable, "-c", DAEMON_CODE, str(paths.home)]
+    # The daemon takes its directory from COCOMEM_DIR, as the real one does. The directory
+    # is on the command line only so that the daemons of one test can be found.
+    return [sys.executable, "-c", DAEMON_CODE, str(TESTS_DIR), str(paths.home)]
 
 
 def wait_until(condition: Callable[[], object], timeout_s: float, what: str = "condition") -> None:
@@ -179,7 +254,7 @@ def process_gone(pid: int) -> bool:
 
 def daemon_pids(paths: Paths) -> list[int]:
     """The daemon processes of this test that are running."""
-    pattern = re.escape(f"run_daemon() {paths.home}") + "$"
+    pattern = re.escape(f"run_test_daemon() {TESTS_DIR} {paths.home}") + "$"
     result = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True, check=False)
     return sorted(int(pid) for pid in result.stdout.split() if not process_gone(int(pid)))
 
@@ -194,6 +269,12 @@ def daemon_starts(paths: Paths) -> int:
 
 def lock_is_free(paths: Paths) -> bool:
     return client._daemon_lock_is_free(paths)
+
+
+def last_exit(paths: Paths) -> str | None:
+    """The daemon that last stopped on purpose."""
+    exits = files.read_exits(paths)
+    return exits[-1] if exits else None
 
 
 def read_pid_file(paths: Paths) -> tuple[int, str] | None:
@@ -222,18 +303,36 @@ def spawn_daemon(paths: Paths, **env: str) -> subprocess.Popen[bytes]:
     return child
 
 
-def spawn_silent_daemon(paths: Paths, instance_id: str) -> subprocess.Popen[bytes]:
-    """A process that holds ``daemon.lock`` and the pid file like a daemon, and answers nothing."""
+def spawn_silent_daemon(
+    paths: Paths, instance_id: str, *, listen: bool = False
+) -> subprocess.Popen[bytes]:
+    """A process that holds ``daemon.lock`` and the pid file like a daemon, and answers nothing.
+
+    With ``listen`` it also listens on the socket, so a client connects to it, and it never
+    takes the connection: a daemon that hangs.
+    """
     code = (
-        "import fcntl, os, sys, time\n"
+        "import fcntl, os, socket, sys, time\n"
         "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
         "fcntl.flock(fd, fcntl.LOCK_EX)\n"
         "open(sys.argv[2], 'w').write(f'{os.getpid()} {sys.argv[3]}\\n')\n"
+        "if sys.argv[4]:\n"
+        "    listener = socket.socket(socket.AF_UNIX)\n"
+        "    listener.bind(sys.argv[4])\n"
+        "    listener.listen(16)\n"
         "print('ready', flush=True)\n"
         "time.sleep(600)\n"
     )
     child = subprocess.Popen(
-        [sys.executable, "-c", code, str(paths.daemon_lock), str(paths.daemon_pid), instance_id],
+        [
+            sys.executable,
+            "-c",
+            code,
+            str(paths.daemon_lock),
+            str(paths.daemon_pid),
+            instance_id,
+            str(paths.daemon_socket) if listen else "",
+        ],
         stdout=subprocess.PIPE,
         start_new_session=True,
     )
@@ -399,17 +498,7 @@ class Supervisor:
 def configure_daemon_env(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
     """Make this process, and every process it starts, run the test daemon for ``paths``."""
     monkeypatch.setenv(client.ENV_TEST_DAEMON_CMD, json.dumps(daemon_command_for(paths)))
-    monkeypatch.setenv(server.ENV_TEST_PIPELINE, "daemon_helpers:fake_pipeline")
-    python_path = [str(TESTS_DIR), os.environ.get("PYTHONPATH", "")]
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(p for p in python_path if p))
-    for name in (
-        ENV_SCAN_S,
-        ENV_FACTORY_S,
-        ENV_CRASH_AFTER_S,
-        ENV_STOP_HANGS,
-        server.ENV_TEST_VERSION,
-        client.ENV_NO_DAEMON,
-    ):
+    for name in (*ALL_ENV, client.ENV_NO_DAEMON):
         monkeypatch.delenv(name, raising=False)
 
 

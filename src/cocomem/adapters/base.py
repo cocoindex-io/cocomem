@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePath
@@ -48,6 +49,10 @@ class Adapter(Protocol):
         ...
 
 
+class DecodeError(ValueError):
+    """The bytes of a session file cannot be decoded, for example a corrupt zstd frame."""
+
+
 @dataclass(frozen=True)
 class Line:
     seq: int  # physical line number, from 0
@@ -61,8 +66,10 @@ def iter_lines(data: bytes) -> Iterator[Line]:
     - ``seq`` counts every newline-terminated line, whether or not it parses.
     - Bytes after the last newline are a record still being written; they are ignored.
     - Invalid JSON, or a JSON value that is not an object, gives ``obj=None``: a bad line.
+      So does a line that is nested too deeply to parse.
     - A blank line gives ``obj=None`` and ``blank=True``; it is not a bad line.
-    - Lines are decoded as UTF-8 with invalid bytes replaced.
+    - Lines are decoded as UTF-8 with invalid bytes replaced, and a lone surrogate from a
+      JSON escape is replaced too, so every string of ``obj`` can be encoded as UTF-8.
     """
     end = data.rfind(b"\n")
     if end < 0:
@@ -71,24 +78,75 @@ def iter_lines(data: bytes) -> Iterator[Line]:
         obj: dict[str, Any] | None = None
         stripped = raw.strip()
         if stripped:
-            try:
-                value = json.loads(stripped.decode("utf-8", errors="replace"))
-            except ValueError:
-                value = None
+            value = parse_json(stripped.decode("utf-8", errors="replace"))
             if isinstance(value, dict):
                 obj = value
         yield Line(seq=seq, obj=obj, blank=not stripped)
 
 
+def iter_records(data: bytes, raw: RawSession) -> Iterator[tuple[int, dict[str, Any]]]:
+    """The records of a file: each line that is a JSON object, with its line number.
+
+    Counts the records and the bad lines on ``raw`` as it goes.
+    """
+    for line in iter_lines(data):
+        if line.obj is not None:
+            raw.n_records += 1
+            yield line.seq, line.obj
+        elif not line.blank:
+            raw.n_bad_lines += 1
+
+
+_LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def parse_json(text: str) -> Any:
+    """The value of a JSON text from a session file, or None when it cannot be parsed.
+
+    A text that is not valid JSON, or is nested too deeply, gives None. A ``\\ud83d``
+    escape with no pair parses to a lone surrogate, which no UTF-8 encoder accepts, so
+    the store would refuse the whole session; each one is replaced by U+FFFD here.
+    """
+    try:
+        value = json.loads(text)
+        # The parser joins a valid pair into one character, so a surrogate that is left
+        # is alone. Only a text with such an escape needs the walk.
+        if "\\ud" in text or "\\uD" in text:
+            value = _replace_lone_surrogates(value)
+    except (ValueError, RecursionError):
+        return None
+    return value
+
+
+def _replace_lone_surrogates(value: Any) -> Any:
+    if isinstance(value, str):
+        return _LONE_SURROGATE_RE.sub("\ufffd", value)
+    if isinstance(value, dict):
+        return {
+            _replace_lone_surrogates(key): _replace_lone_surrogates(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_replace_lone_surrogates(item) for item in value]
+    return value
+
+
 def read_raw_lines(data: bytes, first: int, last: int) -> list[tuple[int, str]]:
-    """Lines ``first``..``last`` (inclusive) of a file, as text, for ``read --raw``."""
-    end = data.rfind(b"\n")
-    if end < 0:
-        return []
+    """Lines ``first``..``last`` (inclusive) of a file, as text, for ``read --raw``.
+
+    Only complete lines count, as in :func:`iter_lines`. The file is walked from one newline
+    to the next and the walk stops after ``last``, so the cost is the lines that are read,
+    not a copy of the whole file.
+    """
     out: list[tuple[int, str]] = []
-    for seq, raw in enumerate(data[:end].split(b"\n")):
-        if seq > last:
-            break
+    pos = 0
+    seq = 0
+    while seq <= last:
+        end = data.find(b"\n", pos)
+        if end < 0:
+            break  # what is left has no newline yet: a record still being written
         if seq >= first:
-            out.append((seq, raw.decode("utf-8", errors="replace")))
+            out.append((seq, data[pos:end].decode("utf-8", errors="replace")))
+        pos = end + 1
+        seq += 1
     return out

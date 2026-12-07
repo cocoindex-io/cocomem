@@ -13,6 +13,7 @@ from builders import (
     FIXTURE_CLAUDE_ROOT,
     FIXTURE_CODEX_ROOT,
     SUBAGENT_ID,
+    Record,
     claude_agent_name,
     claude_api_request,
     claude_assistant,
@@ -39,10 +40,13 @@ from builders import (
     fixture_codex,
     parse_session,
     sample_codex,
+    session_rows,
+    stable_id,
     to_bytes,
     write_fixtures,
 )
 from cocomem.adapters import adapter_for, all_adapters
+from cocomem.adapters.base import DecodeError, iter_lines
 from cocomem.adapters.claude_code import ClaudeCodeAdapter
 from cocomem.adapters.codex import CodexAdapter
 from cocomem.model import RawBlock, RawSession
@@ -351,6 +355,174 @@ def test_bad_and_blank_lines_keep_line_numbers() -> None:
     assert raw.n_bad_lines == 3  # the blank line is not a bad line
 
 
+def test_line_nested_too_deeply_is_a_bad_line() -> None:
+    depth = 200_000
+    nested = '{"type": "user", "message": ' + "[" * depth + "]" * depth + "}"
+    raw = parse_session("claude-code", [claude_user("One."), nested, claude_assistant("Two.")])
+    assert kinds(raw) == [(0, "prompt"), (2, "answer")]
+    assert (raw.n_records, raw.n_bad_lines) == (2, 1)
+
+    # The same for JSON inside a JSON string, which Codex parses a second time.
+    call = codex_function_call("shell", "[" * depth + "]" * depth, "c1")
+    got = blocks(parse_session("codex", [call]))
+    assert [(b.kind, b.tool, len(b.text)) for b in got] == [("tool_call", "shell", 2 * depth)]
+
+
+def test_lone_surrogate_escapes_are_replaced() -> None:
+    lines = [
+        '{"a": "x\\ud83dy", "b": ["\\ude00", {"\\udc00k": "\\uD83D\\uDE00"}], "n": 1}',
+        '{"a": "no escape here"}',
+        '{"a": "an escaped backslash: \\\\ud83d"}',
+    ]
+    objs = [line.obj for line in iter_lines(("\n".join(lines) + "\n").encode())]
+    assert objs == [
+        {"a": "x\ufffdy", "b": ["\ufffd", {"\ufffdk": "\U0001f600"}], "n": 1},
+        {"a": "no escape here"},
+        {"a": "an escaped backslash: \\ud83d"},
+    ]
+
+
+def test_claude_code_wrong_typed_fields_do_not_raise() -> None:
+    records: list[Record | str] = [
+        {"type": ["user"]},
+        {"type": {"name": "user"}},
+        {"type": 7},
+        {"type": "user", "message": "a string, not an object"},
+        {"type": "user", "message": {"content": 12}},
+        {"type": "user", "message": {"content": {"type": "text", "text": "an object"}}},
+        {"type": "user", "message": {"content": [7, "bare", None, {"type": ["text"]}]}},
+        {"type": "user", "message": {"content": [{"type": "text", "text": 5}]}},
+        {
+            "type": "user",
+            "origin": "human",
+            "isMeta": "yes",
+            "timestamp": 1767348000,
+            "cwd": ["/repo"],
+            "gitBranch": {"name": "main"},
+            "message": {"content": [{"type": "text", "text": "Kept: the text is a string."}]},
+        },
+        {
+            "type": "user",
+            "message": {
+                "content": [
+                    {"type": "tool_result", "tool_use_id": 9, "content": 4, "is_error": "no"},
+                    {"type": "tool_result", "tool_use_id": ["x"], "content": [3, {"type": "text"}]},
+                ]
+            },
+        },
+        {"type": "assistant", "message": {"model": 4, "content": "A string answer."}},
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {"type": "thinking", "thinking": ["not text"]},
+                    {"type": "tool_use", "id": 3, "name": ["Bash"], "input": "ls"},
+                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": ["ls"]}},
+                    {"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": 5}},
+                    {"type": "tool_use", "id": "t3", "name": "MultiEdit", "input": {"edits": "x"}},
+                    {
+                        "type": "tool_use",
+                        "id": "t4",
+                        "name": "MultiEdit",
+                        "input": {"file_path": "/a.py", "edits": [3, {"new_string": 4}]},
+                    },
+                ]
+            },
+        },
+        {"type": "custom-title", "customTitle": ["a", "list"]},
+        {"type": "ai-title", "aiTitle": 3},
+        {"type": "agent-name", "agentName": {"first": "x"}},
+        {"type": "pr-link", "prNumber": "12", "prUrl": 5, "prRepository": ["acme/widgets"]},
+        {"type": "pr-link", "prNumber": [1], "prUrl": "https://example.com/not-a-pull-request"},
+    ]
+    raw = parse_session("claude-code", records)
+    assert raw.n_records == len(records)
+    assert raw.n_bad_lines == 0
+    assert raw.n_unknown_records == 3
+    assert (raw.cwd, raw.branch, raw.model, raw.title, raw.agent_name) == (None,) * 5
+    assert [(seq, b.kind, b.tool, b.text) for seq, b in _numbered(raw)] == [
+        (8, "injected", None, "Kept: the text is a string."),  # isMeta is set, whatever it is
+        (9, "tool_result", None, ""),
+        (9, "tool_result", None, ""),
+        (10, "answer", None, "A string answer."),
+        (11, "tool_call", None, "{}"),
+        (11, "tool_call", "Bash", '{"command":["ls"]}'),
+        (11, "tool_call", "Read", '{"file_path":5}'),
+        (11, "tool_call", "MultiEdit", '{"edits":"x"}'),
+        (11, "tool_call", "MultiEdit", "/a.py"),
+    ]
+    assert raw.records[0].ts is None
+    # The rows can be built from it too.
+    rows = session_rows("claude-code", records)
+    assert rows.session.n_events == 9
+    assert (rows.commands, rows.links) == ([], [])
+    assert [(f.abs_path, f.op) for f in rows.file_touches] == [("/a.py", "edit")]
+
+
+def test_codex_wrong_typed_fields_do_not_raise() -> None:
+    def item(**payload: object) -> Record:
+        return {"timestamp": 5, "type": "response_item", "payload": payload}
+
+    def event(**payload: object) -> Record:
+        return {"timestamp": ["now"], "type": "event_msg", "payload": payload}
+
+    records: list[Record | str] = [
+        {"type": ["session_meta"], "payload": {}},
+        {"type": {"a": 1}},
+        {"type": "session_meta", "payload": "a string"},
+        {"type": "session_meta", "payload": {"cwd": 5, "git": "main", "parent_thread_id": [1]}},
+        {"type": "session_meta", "payload": {"cwd": "/late", "git": {"branch": 3}}},
+        {"type": "turn_context", "payload": {"model": ["m"], "cwd": {"a": 1}}},
+        {"type": "response_item", "payload": ["a", "list"]},
+        item(type=["message"]),
+        item(type="message", role=["user"], content="text"),
+        item(type="message", role="user", content=7),
+        item(type="message", role="user", content=[5, "bare", {"text": 3}, {"text": "Kept."}]),
+        item(type="message", role="assistant", content="A string answer."),
+        item(type="reasoning", summary={"text": "an object"}),
+        item(type="function_call", name=5, arguments=7, call_id=["c"], namespace=3),
+        item(type="function_call", name="shell", arguments='"a JSON string"', call_id="c1"),
+        item(type="function_call", name="shell", arguments='{"command": [1, 2]}', call_id="c2"),
+        item(type="function_call_output", call_id=4, output=4),
+        item(type="custom_tool_call", name="exec", input={"not": "a string"}, call_id="c3"),
+        item(type="custom_tool_call_output", call_id="c3", output=[4, {"text": ["x"]}]),
+        event(type=["item_completed"]),
+        event(type="item_completed", item="a string"),
+        event(type="item_completed", item={"type": ["CommandExecution"]}),
+        event(type="item_completed", item={"type": "CommandExecution", "command": 5}),
+        event(
+            type="item_completed",
+            item={"type": "CommandExecution", "command": [1, None, "x"], "exit_code": "0"},
+        ),
+        event(type="item_completed", item={"type": "FileChange", "changes": ["/a.rs"]}),
+        event(type="item_completed", item={"type": "FileChange", "changes": {"/a.rs": "add"}}),
+        {"type": "compacted", "payload": {"message": ["not text"]}},
+    ]
+    raw = parse_session("codex", records)
+    assert raw.n_records == len(records)
+    assert raw.n_bad_lines == 0
+    assert raw.n_unknown_records == 5
+    # The first header is the one that counts, even when it holds nothing usable.
+    assert (raw.cwd, raw.branch, raw.repo_url, raw.parent_session_id, raw.model) == (None,) * 5
+    assert [(seq, b.kind, b.tool, b.text) for seq, b in _numbered(raw)] == [
+        (10, "prompt", None, "Kept."),
+        (11, "answer", None, "A string answer."),
+        (13, "tool_call", None, "7"),
+        (14, "tool_call", "shell", '"a JSON string"'),
+        (15, "tool_call", "shell", '{"command":[1,2]}'),
+        (16, "tool_result", None, ""),
+        (17, "tool_call", "exec", '{"not":"a string"}'),
+        (18, "tool_result", None, ""),
+        (23, "command", None, "1 None x"),
+        (25, "file_change", None, "update /a.rs"),
+    ]
+    assert all(record.ts is None for record in raw.records)
+    rows = session_rows("codex", records)
+    assert rows.session.n_events == 10
+    assert [(c.command, c.program, c.ok) for c in rows.commands] == [("1 None x", "1", 1)]
+    assert [(f.abs_path, f.op) for f in rows.file_touches] == [("/a.rs", "edit")]
+
+
 # --- Codex: paths ------------------------------------------------------------------------
 
 
@@ -435,6 +607,37 @@ def test_codex_decode_zst() -> None:
         text[half:]
     )
     assert adapter.decode(packed, two) == text
+
+
+def test_codex_truncated_and_corrupt_zst() -> None:
+    adapter = CodexAdapter()
+    path = PurePath(f"sessions/2026/01/02/rollout-2026-01-02T10-00-00-{CODEX_SESSION_ID}.jsonl.zst")
+    # Texts that do not compress away, so that the frame is long enough to cut.
+    records: list[Record | str] = [codex_session_meta()]
+    records += [codex_message("user", f"Message {i}: {stable_id(i) * 40}") for i in range(400)]
+    stream = zstandard.ZstdCompressor().compressobj()
+    frame = stream.compress(to_bytes(records)) + stream.flush()
+    whole = adapter.parse(path, frame)
+    assert whole.n_records == 401
+
+    # A frame that is cut short, as a file that is still being written: the complete
+    # lines before the cut are read, and the line the cut fell in is ignored.
+    cut = adapter.parse(path, frame[: len(frame) * 2 // 3])
+    assert 0 < cut.n_records < 401
+    assert cut.n_bad_lines == 0
+    assert cut.records == whole.records[: len(cut.records)]
+    assert adapter.parse(path, frame[:5]).records == []
+
+    # A corrupt frame is one clear error that names the file. The frame has a checksum
+    # here, so that the damage is certain to be noticed.
+    checked = zstandard.ZstdCompressor(write_checksum=True).compress(to_bytes(records))
+    middle = len(checked) // 2
+    corrupt = checked[:middle] + bytes(64) + checked[middle + 64 :]
+    for data in (corrupt, b"this is not a zstd frame\n" * 4, frame + b"trailing bytes"):
+        with pytest.raises(DecodeError, match="rollout-2026-01-02T10-00-00") as error:
+            adapter.parse(path, data)
+        assert isinstance(error.value, ValueError)
+        assert isinstance(error.value.__cause__, zstandard.ZstdError)
 
 
 # --- Codex: parsing ----------------------------------------------------------------------

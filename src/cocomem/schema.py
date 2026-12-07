@@ -215,6 +215,8 @@ def reset_schema(conn: sqlite3.Connection) -> str:
 
 
 def read_meta(conn: sqlite3.Connection) -> dict[str, str]:
+    """The ``meta`` table, or nothing when it cannot be read. For readers, which report
+    every such store the same way; the daemon looks closer (``ensure_store``)."""
     try:
         return dict(conn.execute("SELECT key, value FROM meta").fetchall())
     except sqlite3.DatabaseError:
@@ -230,48 +232,90 @@ class StoreState:
     rebuilt: bool
 
 
+_BUSY_TIMEOUT_S = 10.0
+
+# SQLite result codes that say the file itself is damaged, and the one a statement gives
+# when the file is sound and the schema is not what was expected (no ``meta`` table).
+_DAMAGED_CODES = (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT)
+_SQL_ERROR_CODE = sqlite3.SQLITE_ERROR
+
+
 def _open_writer(paths: Paths) -> sqlite3.Connection:
-    conn = sqlite3.connect(paths.store_db, isolation_level=None, timeout=10.0)
+    conn = sqlite3.connect(paths.store_db, isolation_level=None, timeout=_BUSY_TIMEOUT_S)
     conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
 
-def _is_usable(paths: Paths) -> bool:
-    if not paths.store_db.exists():
-        return True  # a new file is fine
+def _primary_code(error: sqlite3.DatabaseError) -> int | None:
+    code: int | None = getattr(error, "sqlite_errorcode", None)
+    return None if code is None else code & 0xFF
+
+
+def _stored_meta(paths: Paths) -> dict[str, str] | None:
+    """The ``meta`` table of a store file that exists; None when the file is damaged.
+
+    A sound store costs one small query. A store with no ``meta`` table gives no values.
+    Only when SQLite cannot say what is wrong does ``PRAGMA quick_check`` decide whether
+    the file is damaged, because it reads the whole file. An error that says nothing about
+    the file's content (it is locked, or cannot be opened) is raised: such a store is not
+    one to delete.
+    """
+    conn = sqlite3.connect(paths.store_db, isolation_level=None, timeout=_BUSY_TIMEOUT_S)
     try:
-        conn = sqlite3.connect(paths.store_db, isolation_level=None, timeout=10.0)
         try:
-            ok = conn.execute("PRAGMA quick_check").fetchone()
-            return bool(ok) and ok[0] == "ok"
-        finally:
-            conn.close()
-    except sqlite3.DatabaseError:
-        return False
+            return dict(conn.execute("SELECT key, value FROM meta").fetchall())
+        except sqlite3.DatabaseError as e:
+            code = _primary_code(e)
+            if code in _DAMAGED_CODES:
+                return None
+            if code != _SQL_ERROR_CODE:
+                raise
+        try:
+            row = conn.execute("PRAGMA quick_check").fetchone()
+        except sqlite3.DatabaseError as e:
+            if _primary_code(e) in _DAMAGED_CODES:
+                return None
+            raise
+        return {} if row is not None and row[0] == "ok" else None
+    finally:
+        conn.close()
+
+
+@dataclass(frozen=True)
+class _Inspection:
+    reason: str | None  # why the derived stores must be rebuilt
+    store_id: str | None  # of a store that needs no rebuild
+    damaged: bool = False  # the store file must be deleted, not emptied
+
+
+def _inspect(paths: Paths) -> _Inspection:
+    marker = "a rebuild was requested or interrupted" if paths.rebuild_marker.exists() else None
+    if not paths.store_db.exists():
+        return _Inspection(marker or "the store does not exist", None)
+    meta = _stored_meta(paths)
+    if meta is None:
+        return _Inspection(marker or "the store cannot be read", None, damaged=True)
+    if marker is not None:
+        return _Inspection(marker, None)
+    if meta.get("schema_version") != str(SCHEMA_VERSION):
+        return _Inspection("the schema version changed", None)
+    try:
+        engine_id = paths.cocoindex_store_id.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return _Inspection("the CocoIndex state is missing", None)
+    store_id = meta.get("store_id")
+    if not store_id or engine_id != store_id:
+        return _Inspection("the store and the CocoIndex state do not match", None)
+    return _Inspection(None, store_id)
 
 
 def needs_rebuild(paths: Paths) -> str | None:
-    """Why the derived stores must be rebuilt, or None when they are consistent."""
-    if paths.rebuild_marker.exists():
-        return "a rebuild was requested or interrupted"
-    if not paths.store_db.exists():
-        return "the store does not exist"
-    if not _is_usable(paths):
-        return "the store cannot be read"
-    conn = sqlite3.connect(paths.store_db, isolation_level=None, timeout=10.0)
-    try:
-        meta = read_meta(conn)
-    finally:
-        conn.close()
-    if meta.get("schema_version") != str(SCHEMA_VERSION):
-        return "the schema version changed"
-    try:
-        engine_id = paths.cocoindex_store_id.read_text(encoding="utf-8").strip()
-    except OSError:
-        return "the CocoIndex state is missing"
-    if engine_id != meta.get("store_id"):
-        return "the store and the CocoIndex state do not match"
-    return None
+    """Why the derived stores must be rebuilt, or None when they are consistent.
+
+    Raises ``sqlite3.DatabaseError`` when the store cannot be looked at now: it is locked,
+    or cannot be opened.
+    """
+    return _inspect(paths).reason
 
 
 def ensure_store(paths: Paths) -> StoreState:
@@ -280,17 +324,19 @@ def ensure_store(paths: Paths) -> StoreState:
     Only the daemon calls this, at start, before the CocoIndex environment is created.
     After the environment exists, the daemon calls :func:`finish_store`.
     """
-    reason = needs_rebuild(paths)
-    if reason is None:
-        conn = _open_writer(paths)
-        try:
-            return StoreState(store_id=read_meta(conn)["store_id"], rebuilt=False)
-        finally:
-            conn.close()
+    found = _inspect(paths)
+    if found.reason is None:
+        assert found.store_id is not None  # _inspect gives one with every sound store
+        return StoreState(store_id=found.store_id, rebuilt=False)
 
-    write_private(paths.rebuild_marker, reason + "\n")
-    shutil.rmtree(paths.cocoindex_db, ignore_errors=True)
-    if not _is_usable(paths):
+    write_private(paths.rebuild_marker, found.reason + "\n")
+    # An error here leaves the marker, so the next start tries again. Going on would bind
+    # what is left of the old CocoIndex state to an empty store.
+    try:
+        shutil.rmtree(paths.cocoindex_db)
+    except FileNotFoundError:
+        pass
+    if found.damaged:
         for suffix in ("", "-wal", "-shm"):
             paths.store_db.with_name(paths.store_db.name + suffix).unlink(missing_ok=True)
     conn = _open_writer(paths)

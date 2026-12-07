@@ -14,7 +14,7 @@ import re
 from pathlib import Path, PurePath
 from typing import Any
 
-from cocomem.adapters.base import iter_lines
+from cocomem.adapters.base import iter_records
 from cocomem.model import (
     KIND_ANSWER,
     KIND_INJECTED,
@@ -138,13 +138,7 @@ class ClaudeCodeAdapter:
         custom_title: str | None = None
         ai_title: str | None = None
 
-        for line in iter_lines(self.decode(rel_path, data)):
-            obj = line.obj
-            if obj is None:
-                if not line.blank:
-                    raw.n_bad_lines += 1
-                continue
-            raw.n_records += 1
+        for seq, obj in iter_records(self.decode(rel_path, data), raw):
             record_type = obj.get("type")
             blocks: list[RawBlock] = []
 
@@ -177,9 +171,7 @@ class ClaudeCodeAdapter:
                 raw.n_unknown_records += 1
 
             if blocks:
-                raw.records.append(
-                    RawRecord(seq=line.seq, ts=_str(obj.get("timestamp")), blocks=blocks)
-                )
+                raw.records.append(RawRecord(seq=seq, ts=_str(obj.get("timestamp")), blocks=blocks))
 
         raw.title = custom_title or ai_title
         return raw

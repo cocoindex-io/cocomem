@@ -50,7 +50,9 @@ def create_server(cwd: str | None = None) -> MCPServer:
         name="search",
         description=(
             "Full-text search over past agent sessions. All words must match; put a phrase in "
-            "double quotes; end a word with * for a prefix. Returns ranked snippets, each with "
+            "double quotes; end a word with * for a prefix. Set fts to true to write the query "
+            "in SQLite FTS5 syntax instead (AND, OR, NOT, NEAR, parentheses). "
+            "Returns ranked snippets, each with "
             "an address <session>:<seq>, a kind, a time, the project and the session title. "
             "Searches the current project unless all_projects is true. "
             "kinds is a comma-separated list of: prompt, task, answer, thinking, tool_call, "
@@ -72,6 +74,7 @@ def create_server(cwd: str | None = None) -> MCPServer:
         tool: str | None = None,
         limit: int = 10,
         offset: int = 0,
+        fts: bool = False,
     ) -> str:
         return await run(
             ops.search,
@@ -87,6 +90,7 @@ def create_server(cwd: str | None = None) -> MCPServer:
             tool=tool,
             limit=limit,
             offset=offset,
+            fts_syntax=fts,
             cwd=cwd,
         )
 
@@ -222,4 +226,19 @@ async def serve() -> None:
     try:
         await server.run_stdio_async()
     finally:
-        heartbeat.cancel()
+        await _stop_task(heartbeat)
+
+
+async def _stop_task(task: asyncio.Future[None]) -> None:
+    """Cancel a background task and wait until it has really ended.
+
+    Only the cancellation asked for here is absorbed. If the caller is being cancelled too,
+    that goes on to the caller, and so does an error the task had already raised.
+    """
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise

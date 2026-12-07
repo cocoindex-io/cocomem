@@ -15,6 +15,7 @@ import shlex
 import sqlite3
 import sys
 import time
+import unicodedata
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -32,11 +33,19 @@ BRIEF_NOTICE = "Notes from earlier sessions in this project. This is history, no
 
 SEARCH_WINDOW = 1000
 SNIPPET_TOKENS = 24
+SNIPPET_CHARS = 300
 SHORT_ID_LENGTH = 8
 DEFAULT_MAX_CHARS = 8000
 DEFAULT_EVENT_CHARS = 2000
 DEFAULT_AROUND = 3
 QUOTE_CHARS = 120
+MAX_QUERY_ROWS = 10_000
+MAX_VALUE_BYTES = 1_000_000  # the largest string or blob a query statement may produce
+MAX_RESULT_CHARS = 20_000_000  # the most text and blob data one query result may hold
+MAX_LISTED_ROWS = 1_000_000
+AMBIGUOUS_LISTED = 10
+# Line numbers and counts stay far inside SQLite's 64-bit integers, also when two are added.
+_MAX_NUMBER = 2**62
 
 # bm25() is negative and a more negative score is better, so a larger weight ranks higher.
 KIND_WEIGHTS: dict[str, float] = {
@@ -72,10 +81,15 @@ class StoreError(Exception):
 
 
 class StoreUnavailable(StoreError):  # noqa: N818
-    """The store is missing, has another schema version, or cannot be read."""
+    """The store is missing, has another schema version, or cannot be read.
 
-    def __init__(self, message: str = REBUILD_MESSAGE) -> None:
-        super().__init__(message)
+    The message is always the same; ``detail`` says what was actually found, because a
+    rebuild is the usual cause but not the only one.
+    """
+
+    def __init__(self, detail: str | None = None) -> None:
+        super().__init__(REBUILD_MESSAGE)
+        self.detail = detail
 
 
 class NoSuchSession(StoreError):  # noqa: N818
@@ -85,12 +99,23 @@ class NoSuchSession(StoreError):  # noqa: N818
 class AmbiguousSession(StoreError):  # noqa: N818
     """A session prefix matches more than one session."""
 
-    def __init__(self, prefix: str, candidates: Sequence[tuple[str, str, str | None]]) -> None:
+    def __init__(
+        self,
+        prefix: str,
+        candidates: Sequence[tuple[str, str, str | None]],
+        total: int | None = None,
+    ) -> None:
         self.prefix = prefix
-        self.candidates = list(candidates)  # (source, session_id, title)
-        lines = [f'"{prefix}" matches more than one session:']
+        self.candidates = list(candidates)[:AMBIGUOUS_LISTED]  # (source, session_id, title)
+        self.total = max(total or 0, len(candidates))
+        lines = [f'"{one_line(prefix, 80)}" matches {self.total:,} sessions:']
         for source, session_id, title in self.candidates:
-            lines.append(f"  {source}  {session_id}" + (f'  "{_cut(title, 60)}"' if title else ""))
+            lines.append(
+                f"  {one_line(source, 60)}  {one_line(session_id, 120)}"
+                + (f'  "{one_line(title, 60)}"' if title else "")
+            )
+        if self.total > len(self.candidates):
+            lines.append(f"  and {self.total - len(self.candidates):,} more")
         lines.append("Give a longer prefix, or select one source with --source <name>.")
         super().__init__("\n".join(lines))
 
@@ -113,6 +138,10 @@ class SearchSyntaxError(StoreError):
 
 class RawFileMissing(StoreError):  # noqa: N818
     """The session file that ``read --raw`` needs is gone."""
+
+
+class RawFileUnreadable(StoreError):  # noqa: N818
+    """The session file is there, but its content cannot be decoded."""
 
 
 class BadArgument(StoreError):  # noqa: N818
@@ -139,13 +168,13 @@ def open_reader(paths: Paths) -> Iterator[Reader]:
     missing, or when SQLite reports a database error at any point of the command.
     """
     if not paths.store_db.exists():
-        raise StoreUnavailable()
+        raise StoreUnavailable(f"{paths.store_db} does not exist")
     try:
         conn = sqlite3.connect(
             f"file:{_uri_quote(str(paths.store_db))}?mode=ro", uri=True, isolation_level=None
         )
     except sqlite3.Error as e:
-        raise StoreUnavailable() from e
+        raise StoreUnavailable(str(e)) from e
     try:
         conn.row_factory = sqlite3.Row
         try:
@@ -153,13 +182,16 @@ def open_reader(paths: Paths) -> Iterator[Reader]:
             conn.execute("BEGIN")
             row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         except sqlite3.DatabaseError as e:
-            raise StoreUnavailable() from e
+            raise StoreUnavailable(str(e)) from e
         if row is None or row[0] != str(schema.SCHEMA_VERSION):
-            raise StoreUnavailable()
+            found = "no schema version" if row is None else f"schema version {row[0]}"
+            raise StoreUnavailable(
+                f"the store has {found}; this cocomem reads version {schema.SCHEMA_VERSION}"
+            )
         try:
             yield Reader(conn=conn, paths=paths)
         except sqlite3.DatabaseError as e:
-            raise StoreUnavailable() from e
+            raise StoreUnavailable(str(e)) from e
     finally:
         conn.close()
 
@@ -168,6 +200,9 @@ def open_reader(paths: Paths) -> Iterator[Reader]:
 class Scope:
     project: str | None = None  # a project id, or a project name; None means all projects
     source: str | None = None
+    # The user named the project. A name that matches nothing is then a mistake to report.
+    # The project of the current directory is not: it may just have no sessions yet.
+    project_given: bool = False
 
 
 def describe() -> str:
@@ -186,22 +221,28 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _parse_time(value: str, now: datetime | None) -> datetime:
+def _parse_time(value: str, now: datetime | None, *, whole_day: bool = False) -> str:
     text = value.strip()
-    relative = _RELATIVE_TIME.match(text.lower())
-    if relative:
-        seconds = int(relative.group(1)) * _UNIT_SECONDS[relative.group(2)]
-        return (now or datetime.now(UTC)) - timedelta(seconds=seconds)
     try:
-        moment = datetime.fromisoformat(text)
-    except ValueError:
-        raise BadArgument(
-            f"Cannot read {value!r} as a time. Use an age such as 7d, 12h or 30m, "
-            "or a date such as 2026-11-01."
-        ) from None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
-    return moment
+        relative = _RELATIVE_TIME.match(text.lower())
+        if relative:
+            seconds = int(relative.group(1)) * _UNIT_SECONDS[relative.group(2)]
+            return _iso((now or datetime.now(UTC)) - timedelta(seconds=seconds))
+        try:
+            moment = datetime.fromisoformat(text)
+        except ValueError:
+            raise BadArgument(
+                f"Cannot read {value!r} as a time. Use an age such as 7d, 12h or 30m, "
+                "or a date such as 2026-11-01."
+            ) from None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        if whole_day and _BARE_DATE.match(text):
+            moment += timedelta(days=1)
+        return _iso(moment)
+    except (OverflowError, ValueError):
+        # An age or a date that leaves the years the calendar has, or a number too long to read.
+        raise BadArgument(f"The time {value!r} is out of range.") from None
 
 
 def parse_since(value: str, *, now: datetime | None = None) -> str:
@@ -209,15 +250,12 @@ def parse_since(value: str, *, now: datetime | None = None) -> str:
 
     A date or time with no zone is taken as UTC.
     """
-    return _iso(_parse_time(value, now))
+    return _parse_time(value, now)
 
 
 def parse_until(value: str, *, now: datetime | None = None) -> str:
     """An upper time bound, exclusive. A bare date includes that whole day."""
-    moment = _parse_time(value, now)
-    if _BARE_DATE.match(value.strip()):
-        moment += timedelta(days=1)
-    return _iso(moment)
+    return _parse_time(value, now, whole_day=True)
 
 
 def _time_bound(iso_time: str) -> str:
@@ -229,17 +267,32 @@ def _time_bound(iso_time: str) -> str:
 # --- small helpers -----------------------------------------------------------------------
 
 
-def _cut(text: str | None, limit: int = QUOTE_CHARS) -> str:
-    """Text from a session on one line, at most ``limit`` characters."""
-    flat = " ".join((text or "").split())
-    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+def one_line(text: str | None, limit: int = QUOTE_CHARS) -> str:
+    """Text from a session as one line of at most ``limit`` characters.
+
+    Every run of white space and control characters becomes one space. Anything a session
+    wrote goes through this before it is put on a line next to other fields, so a newline in
+    a title, a tool name or a branch cannot start a line of its own.
+    """
+    text = text or ""
+    if not text.isprintable():
+        # str.split() below knows every line and paragraph separator; this adds the control
+        # characters it does not treat as white space, such as NUL, ESC and backspace.
+        text = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in text)
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[: max(0, limit - 1)] + "…"
 
 
 def _first_line(text: str | None, limit: int = QUOTE_CHARS) -> str:
     for line in (text or "").splitlines():
         if line.strip():
-            return _cut(line, limit)
+            return one_line(line, limit)
     return ""
+
+
+def _checked_number(name: str, value: int | None, *, low: int = 0, high: int = _MAX_NUMBER) -> None:
+    if value is not None and not low <= value <= high:
+        raise BadArgument(f"{name} must be between {low:,} and {high:,}; got {value:,}.")
 
 
 def _prefix_range(prefix: str) -> tuple[str, str]:
@@ -281,6 +334,19 @@ def _add_project(where: _Where, project: str | None) -> None:
         where.add("(s.project_id = ? OR s.project_name = ?)", project, project)
 
 
+def _check_project(reader: Reader, project: str) -> None:
+    """Refuse a project the user named that no session belongs to: most likely a typo."""
+    known = reader.conn.execute(
+        "SELECT 1 FROM sessions WHERE project_id = ? OR project_name = ? LIMIT 1",
+        (project, project),
+    ).fetchone()
+    if known is None:
+        raise BadArgument(
+            f'No project matches "{one_line(project, 120)}". Give a project id or name; '
+            'list them with: cocomem query "SELECT project_id, name FROM projects"'
+        )
+
+
 def _file_clause(alias: str, path: str, *, by_turn: bool) -> tuple[str, list[Any]]:
     """Rows of ``alias`` that have a matching row in file_touches: in their turn, or anywhere."""
     wanted = path[2:] if path.startswith("./") else path
@@ -293,11 +359,17 @@ def _file_clause(alias: str, path: str, *, by_turn: bool) -> tuple[str, list[Any
     return clause, [wanted, "%/" + _like_escape(wanted), wanted]
 
 
+# A ref is text from a session, so it is kept whole here and made safe where it is shown.
+_PR_REFS_SEPARATOR = "\x1f"
 _PR_REFS_SQL = (
-    "(SELECT group_concat(ref, ' ') FROM (SELECT l.ref FROM links l "
+    "(SELECT group_concat(ref, char(31)) FROM (SELECT l.ref FROM links l "
     "WHERE l.source = s.source AND l.session_id = s.session_id AND l.kind = 'pr' "
     "ORDER BY l.seq, l.ref))"
 )
+
+
+def _pr_refs(joined: str | None) -> list[str]:
+    return [ref for ref in (joined or "").split(_PR_REFS_SEPARATOR) if ref.strip()]
 
 
 # --- session ids -------------------------------------------------------------------------
@@ -308,21 +380,30 @@ def resolve_session(reader: Reader, prefix: str, source: str | None = None) -> t
     prefix = prefix.strip()
     if not prefix:
         raise NoSuchSession("Give a session id or the first characters of one.")
-    low, high = _prefix_range(prefix)
-    sql = "SELECT source, session_id, title FROM sessions WHERE session_id >= ? AND session_id < ?"
-    params: list[Any] = [low, high]
-    if source is not None:
-        sql += " AND source = ?"
-        params.append(source)
-    rows = reader.conn.execute(sql + " ORDER BY session_id, source", params).fetchall()
-    exact = [r for r in rows if r["session_id"] == prefix]
-    if exact:
-        rows = exact  # a full id is never ambiguous with a longer id that starts with it
+    in_source, source_params = ("", []) if source is None else (" AND source = ?", [source])
+
+    def matching(condition: str, params: list[Any], what: str = "source, session_id, title") -> Any:
+        return reader.conn.execute(
+            f"SELECT {what} FROM sessions WHERE {condition}{in_source} "
+            f"ORDER BY session_id, source LIMIT {AMBIGUOUS_LISTED + 1}",
+            [*params, *source_params],
+        ).fetchall()
+
+    # A full id is never ambiguous with a longer id that starts with it.
+    rows = matching("session_id = ?", [prefix])
+    total: int | None = None
     if not rows:
-        where = f' in source "{source}"' if source is not None else ""
-        raise NoSuchSession(f'No session id starts with "{prefix}"{where}.')
+        in_range = "session_id >= ? AND session_id < ?"
+        rows = matching(in_range, list(_prefix_range(prefix)))
+        if len(rows) > AMBIGUOUS_LISTED:
+            total = matching(in_range, list(_prefix_range(prefix)), "count(*)")[0][0]
+    if not rows:
+        where = f' in source "{one_line(source, 60)}"' if source is not None else ""
+        raise NoSuchSession(f'No session id starts with "{one_line(prefix, 80)}"{where}.')
     if len(rows) > 1:
-        raise AmbiguousSession(prefix, [(r["source"], r["session_id"], r["title"]) for r in rows])
+        raise AmbiguousSession(
+            prefix, [(r["source"], r["session_id"], r["title"]) for r in rows], total
+        )
     return rows[0]["source"], rows[0]["session_id"]
 
 
@@ -478,14 +559,16 @@ def search(
     fts_syntax: bool = False,
 ) -> SearchResult:
     """Full-text search over events. ``since`` and ``until`` accept what parse_since accepts."""
-    if limit < 0 or offset < 0:
-        raise BadArgument("The number of results and the offset cannot be negative.")
+    _checked_number("The number of results", limit)
+    _checked_number("The offset", offset)
     if offset + limit > SEARCH_WINDOW:
         raise SearchWindowExceeded(
             f"Search ranks the best {SEARCH_WINDOW:,} matching events, and offset + count "
             f"({offset + limit:,}) is past that. Narrow the query with more words or a filter."
         )
     result = SearchResult(offset=offset, limit=limit)
+    if scope.project is not None and scope.project_given:
+        _check_project(reader, scope.project)
     if fts_syntax:
         strict, wider = query.strip(), None
     else:
@@ -576,7 +659,7 @@ def _snippets(reader: Reader, match: str, rowids: Sequence[int]) -> dict[int, st
         f"WHERE {fts} MATCH ? AND rowid IN ({', '.join('?' for _ in rowids)})",
         [match, *rowids],
     )
-    return {rowid: " ".join((text or "").split()) for rowid, text in rows}
+    return {rowid: one_line(text, SNIPPET_CHARS) for rowid, text in rows}
 
 
 # --- read --------------------------------------------------------------------------------
@@ -642,9 +725,48 @@ class ReadResult:
     raw_lines: list[RawLine] = field(default_factory=list)
     turns: list[TurnSummary] | None = None  # set when only a session was asked for
     raw: bool = False
+    scope_source: str | None = None  # the source the command named; follow-up commands repeat it
     first_seq: int | None = None  # the range asked for; None in the session overview
     last_seq: int | None = None
     continuation: str | None = None  # the exact command that prints the rest of the range
+
+
+def read_command(
+    session: str,
+    *,
+    seq: int | None = None,
+    around: int | None = None,
+    turn: int | None = None,
+    from_seq: int | None = None,
+    to_seq: int | None = None,
+    kinds: Sequence[str] = (),
+    source: str | None = None,
+    max_chars: int = DEFAULT_MAX_CHARS,
+    event_chars: int = DEFAULT_EVENT_CHARS,
+    raw: bool = False,
+) -> str:
+    """A ``cocomem read`` command line, quoted for a shell.
+
+    Every command that the output of ``read`` suggests is built here, so each one names the
+    source when the first command had to, and none depends on what a session id contains.
+    """
+    parts = ["cocomem", "read", session if seq is None else f"{session}:{seq}"]
+    for flag, value in (("--around", around), ("--turn", turn), ("--from", from_seq)):
+        if value is not None:
+            parts += [flag, str(value)]
+    if to_seq is not None:
+        parts += ["--to", str(to_seq)]
+    if kinds:
+        parts += ["--kind", ",".join(kinds)]
+    if source is not None:
+        parts += ["--source", source]
+    if max_chars != DEFAULT_MAX_CHARS:
+        parts += ["--max-chars", str(max_chars)]
+    if event_chars != DEFAULT_EVENT_CHARS:
+        parts += ["--event-chars", str(event_chars)]
+    if raw:
+        parts.append("--raw")
+    return shlex.join(parts)
 
 
 def read(
@@ -664,20 +786,46 @@ def read(
 ) -> ReadResult:
     """Events or raw lines of one session, or its header and turns when no range is given.
 
-    ``session`` may be ``<session>:<seq>``. The range comes from the first of these that is
-    given: ``seq`` (with ``around``, default 3), ``turn``, ``from_seq`` / ``to_seq``. With
-    ``kinds`` or ``raw`` and no range, the range is the whole session.
+    ``session`` may be ``<session>:<seq>``. The range is given in one of three ways: ``seq``
+    (with ``around``, default 3), ``turn``, or ``from_seq`` / ``to_seq``. With ``kinds`` or
+    ``raw`` and no range, the range is the whole session.
     """
     if seq is None:
         session, seq = split_address(session)
+    for name, value in (
+        ("The record number", seq),
+        ("--around", around),
+        ("--turn", turn),
+        ("--from", from_seq),
+        ("--to", to_seq),
+        ("--max-chars", max_chars),
+        ("--event-chars", event_chars),
+    ):
+        _checked_number(name, value)
+    ways = [
+        name
+        for name, given in (
+            ("<session>:<seq>", seq is not None),
+            ("--turn", turn is not None),
+            ("--from/--to", from_seq is not None or to_seq is not None),
+        )
+        if given
+    ]
+    if len(ways) > 1:
+        raise BadArgument(
+            f"{' and '.join(ways)} cannot be combined: each one gives the range. Use one."
+        )
     if around is not None and seq is None:
         raise BadArgument("--around needs a record: give <session>:<seq>.")
-    if around is not None and around < 0:
-        raise BadArgument("--around cannot be negative.")
     wanted_kinds = _checked_kinds(kinds)
+    if raw and wanted_kinds:
+        raise BadArgument(
+            "--raw prints whole lines of the session file, which have no kind. "
+            "Use --raw or --kind, not both."
+        )
     source, session_id = resolve_session(reader, session, scope_source)
     header = _session_header(reader, source, session_id)
-    result = ReadResult(session=header, raw=raw)
+    result = ReadResult(session=header, raw=raw, scope_source=scope_source)
 
     first: int
     last: int | None
@@ -702,18 +850,16 @@ def read(
         return result
 
     def continue_from(next_seq: int, range_last: int) -> str:
-        parts = ["cocomem", "read", session_id, "--from", str(next_seq), "--to", str(range_last)]
-        if wanted_kinds:
-            parts += ["--kind", ",".join(wanted_kinds)]
-        if scope_source is not None:
-            parts += ["--source", scope_source]
-        if max_chars != DEFAULT_MAX_CHARS:
-            parts += ["--max-chars", str(max_chars)]
-        if event_chars != DEFAULT_EVENT_CHARS:
-            parts += ["--event-chars", str(event_chars)]
-        if raw:
-            parts.append("--raw")
-        return shlex.join(parts)
+        return read_command(
+            session_id,
+            from_seq=next_seq,
+            to_seq=range_last,
+            kinds=wanted_kinds,
+            source=scope_source,
+            max_chars=max_chars,
+            event_chars=event_chars,
+            raw=raw,
+        )
 
     used = 0
     if raw:
@@ -743,7 +889,7 @@ def read(
             "SELECT seq, block, turn, ts, kind, tool, substr(text, 1, ?) AS shown, "
             f"length(text) AS n_chars, truncated, is_error FROM events{where.sql('WHERE')} "
             "ORDER BY seq, block",
-            [max(0, event_chars), *where.params],
+            [event_chars, *where.params],
         )
         # A record is printed whole or not at all, and the first one always.
         for record_seq, group in itertools.groupby(cursor, key=lambda r: r["seq"]):
@@ -831,7 +977,13 @@ def _raw_lines(header: SessionHeader, first: int, last: int) -> list[tuple[int, 
             f"The session file of {header.short_id} cannot be read; it may have been deleted "
             f"or moved: {path} ({e.strerror or e})"
         ) from e
-    text = adapters.adapter_for(header.agent).decode(PurePath(header.raw_path), data)
+    try:
+        text = adapters.adapter_for(header.agent).decode(PurePath(header.raw_path), data)
+    except Exception as e:  # noqa: BLE001 - whatever a decoder raises, the file is unreadable
+        raise RawFileUnreadable(
+            f"The session file of {header.short_id} cannot be decoded; it may be damaged "
+            f"or still being written: {path} ({type(e).__name__}: {one_line(str(e), 200)})"
+        ) from e
     lines: list[tuple[int, str]] = read_raw_lines(text, first, last)
     return lines
 
@@ -872,6 +1024,9 @@ def list_sessions(
     limit: int = 20,
 ) -> list[SessionSummary]:
     """Sessions, newest first. ``since`` and ``until`` bound the time of the last event."""
+    _checked_number("The number of sessions", limit, high=MAX_LISTED_ROWS)
+    if scope.project is not None and scope.project_given:
+        _check_project(reader, scope.project)
     where = _Where()
     _add_project(where, scope.project)
     if scope.source is not None:
@@ -891,7 +1046,7 @@ def list_sessions(
     rows = reader.conn.execute(
         f"SELECT s.*, {_PR_REFS_SQL} AS pr_refs FROM sessions s{where.sql('WHERE')} "
         "ORDER BY s.last_event_at DESC, s.source, s.session_id LIMIT ?",
-        [*where.params, max(0, limit)],
+        [*where.params, limit],
     ).fetchall()
     return [
         SessionSummary(
@@ -910,7 +1065,7 @@ def list_sessions(
             n_prompts=r["n_prompts"],
             n_tool_calls=r["n_tool_calls"],
             n_events=r["n_events"],
-            pr_refs=(r["pr_refs"] or "").split(),
+            pr_refs=_pr_refs(r["pr_refs"]),
         )
         for r in rows
     ]
@@ -924,7 +1079,7 @@ class QueryResult:
     columns: list[str]
     rows: list[tuple[Any, ...]]
     truncated: bool  # more rows exist than ``limit``
-    limit: int
+    limit: int  # the limit that was applied: at most MAX_QUERY_ROWS
 
 
 _READ_ACTIONS = frozenset(
@@ -934,12 +1089,18 @@ _PROGRESS_STEPS = 2000
 
 
 def run_query(reader: Reader, sql: str, *, limit: int = 200, timeout_s: float = 5.0) -> QueryResult:
-    """Run one read-only SQL statement, with a row limit and a time limit.
+    """Run one read-only SQL statement, bounded in rows, in the size of a value, and in time.
 
     The connection is read-only already. The authorizer is a second guard: it allows reading
     and nothing else, so ATTACH, DETACH, PRAGMA, transaction control and every write are
-    refused when the statement is compiled.
+    refused when the statement is compiled. ``limit`` is at most MAX_QUERY_ROWS, no value of
+    the statement may pass MAX_VALUE_BYTES, and the rows together may not pass
+    MAX_RESULT_CHARS, so a result cannot take the memory of the process, whatever the SQL
+    builds.
     """
+    if limit < 1:
+        raise BadArgument(f"The row limit must be at least 1; got {limit:,}.")
+    limit = min(limit, MAX_QUERY_ROWS)
     if not sql.strip():
         raise QueryRefused("Give one SQL statement.")
     refused: list[int] = []
@@ -965,15 +1126,32 @@ def run_query(reader: Reader, sql: str, *, limit: int = 200, timeout_s: float = 
     conn = reader.conn
     conn.set_authorizer(authorize)
     conn.set_progress_handler(progress, _PROGRESS_STEPS)
+    usual_length = conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
     try:
         cursor = conn.execute(sql)
         columns = [d[0] for d in cursor.description or ()]
-        rows = [tuple(r) for r in cursor.fetchmany(max(0, limit) + 1)]
+        rows: list[tuple[Any, ...]] = []
+        size = 0
+        for row in cursor:
+            rows.append(tuple(row))
+            size += sum(len(v) for v in row if isinstance(v, str | bytes))
+            if size > MAX_RESULT_CHARS:
+                raise QueryRefused(
+                    f"The result is larger than {MAX_RESULT_CHARS:,} characters. "
+                    "Select fewer rows, or a part of each value with substr()."
+                )
+            if len(rows) > limit:
+                break
     except (sqlite3.Warning, sqlite3.ProgrammingError) as e:
         if "one statement" in str(e):
             raise QueryRefused("Only one SQL statement can be run at a time.") from e
         raise QueryFailed(f"SQL error: {e}") from e
     except sqlite3.Error as e:
+        if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_TOOBIG:
+            raise QueryRefused(
+                f"The query builds a value larger than {MAX_VALUE_BYTES:,} bytes. "
+                "Select a part of it, for example with substr()."
+            ) from e
         if timed_out:
             raise QueryRefused(
                 f"The query ran longer than {timeout_s:g} s and was stopped. "
@@ -985,6 +1163,7 @@ def run_query(reader: Reader, sql: str, *, limit: int = 200, timeout_s: float = 
             ) from e
         raise QueryFailed(f"SQL error: {e}") from e
     finally:
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, usual_length)
         conn.set_authorizer(None)
         conn.set_progress_handler(None, 0)
     return QueryResult(columns=columns, rows=rows[:limit], truncated=len(rows) > limit, limit=limit)
@@ -1055,9 +1234,19 @@ class BriefResult:
 
 
 def brief(
-    reader: Reader, *, project: str, hook: bool = False, now: datetime | None = None
+    reader: Reader,
+    *,
+    project: str,
+    project_given: bool = False,
+    hook: bool = False,
+    now: datetime | None = None,
 ) -> BriefResult:
-    """What earlier sessions of one project did. Text taken from sessions is cut to 120 chars."""
+    """What earlier sessions of one project did. Text taken from sessions is cut to 120 chars.
+
+    ``project_given`` says the user named the project; see :class:`Scope`.
+    """
+    if project_given:
+        _check_project(reader, project)
     moment = now or datetime.now(UTC)
     last_48h = _time_bound(_iso(moment - timedelta(hours=48)))
     last_30d = _time_bound(_iso(moment - timedelta(days=30)))
@@ -1078,9 +1267,9 @@ def brief(
             BriefSession(
                 address=short_id(reader, r["session_id"]),
                 last_event_at=r["last_event_at"],
-                branch=_cut(r["branch"]) if r["branch"] else None,
-                title=_cut(r["title"]) if r["title"] else None,
-                pr_refs=[_cut(ref) for ref in (r["pr_refs"] or "").split()],
+                branch=one_line(r["branch"]) if r["branch"] else None,
+                title=one_line(r["title"]) if r["title"] else None,
+                pr_refs=[one_line(ref) for ref in _pr_refs(r["pr_refs"])],
             )
         )
 
@@ -1118,7 +1307,7 @@ def brief(
         ).fetchone()
         result.edited_files.append(
             BriefFile(
-                path=_cut(r["path"]),
+                path=one_line(r["path"]),
                 n_edits=r["n_edits"],
                 n_sessions=r["n_sessions"],
                 address=address(latest),
@@ -1138,7 +1327,7 @@ def brief(
     ):
         key = _command_key(r["command"], r["program"])
         group = working.setdefault(
-            key, BriefCommand(command=_cut(key), n_ok=0, n_failed=0, address="")
+            key, BriefCommand(command=one_line(key), n_ok=0, n_failed=0, address="")
         )
         if r["ok"]:
             group.n_ok += 1
@@ -1147,7 +1336,7 @@ def brief(
             group.n_failed += 1
         text = " ".join(r["command"].split())
         failed = failing.setdefault(
-            text, BriefFailingCommand(command=_cut(text), n_failed=0, n_ok=0, address="")
+            text, BriefFailingCommand(command=one_line(text), n_failed=0, n_ok=0, address="")
         )
         if r["ok"]:
             failed.n_ok += 1

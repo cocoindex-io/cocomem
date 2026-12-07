@@ -15,7 +15,7 @@ uv tool install cocomem
 cocomem init
 ```
 
-`init` finds the session folders of your agents and lets you choose which to index. Then it builds the index and starts a background process that keeps it current. On a history of 2.2 GB (1,300 sessions) the first build takes about a minute.
+`init` finds the session folders of your agents and lets you choose which to index. Then it builds the index and starts a background process that keeps it current. On a history of 2.2 GB (1,300 sessions) the first build takes one to two minutes.
 
 `init` also offers to set up your agents (`cocomem install claude-code`, `cocomem install codex`) and to run cocomem at login (`cocomem daemon install`).
 

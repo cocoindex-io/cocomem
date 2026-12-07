@@ -7,10 +7,12 @@ This module is on the read path: it must not import ``cocoindex``.
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from cocomem import render, store
+from cocomem.daemon import protocol
 from cocomem.paths import Paths, get_paths
 from cocomem.settings import NotSetUpError, SettingsError, load_settings
 
@@ -60,7 +62,14 @@ def ready_notes(paths: Paths, timeout_s: float = 10.0) -> list[str]:
             + (f" ({ready.error})" if ready.error else "")
             + "; results may be out of date"
         )
-    elif ready.phase != "live":
+    elif ready.phase == protocol.PHASE_FAILED:
+        # The warnings above carry the failure; if they do not, say that much.
+        if not ready.warnings:
+            notes.append(
+                "warning: indexing has stopped with an error; results are out of date. "
+                "Run: cocomem status"
+            )
+    elif ready.phase != protocol.PHASE_LIVE:
         notes.append("note: the index is still being built; results are partial")
     return notes
 
@@ -77,19 +86,51 @@ def scope_for(
 ) -> store.Scope:
     if all_projects:
         return store.Scope(project=None, source=source)
-    return store.Scope(project=project or default_project(paths, cwd), source=source)
+    return store.Scope(
+        project=project or default_project(paths, cwd),
+        source=source,
+        project_given=project is not None,
+    )
 
 
-def _run(paths: Paths | None, body: Callable[[Paths, store.Reader], str]) -> Outcome:
+HOOK_READY_BUDGET_S = 3.0
+
+
+def _ready_notes_within(paths: Paths, budget_s: float) -> list[str]:
+    """``ready_notes``, but give up waiting after ``budget_s`` and read the store as it is.
+
+    For an agent's session-start hook, which has a few seconds in all. The daemon may need
+    longer than that to start or to finish a scan. The wait goes on in a thread that ends
+    with the process; a daemon that was started keeps running, because it is detached.
+    """
+    notes: list[str] = []
+    waiter = threading.Thread(target=lambda: notes.extend(ready_notes(paths)), daemon=True)
+    waiter.start()
+    waiter.join(budget_s)
+    return [] if waiter.is_alive() else notes
+
+
+def _run(
+    paths: Paths | None,
+    body: Callable[[Paths, store.Reader], str],
+    *,
+    ready_budget_s: float | None = None,
+) -> Outcome:
     paths = paths or get_paths()
     not_ready = check_setup(paths)
     if not_ready is not None:
         return not_ready
-    notes = ready_notes(paths)
+    if ready_budget_s is None:
+        notes = ready_notes(paths)
+    else:
+        notes = _ready_notes_within(paths, ready_budget_s)
     try:
         with store.open_reader(paths) as reader:
             return Outcome(text=body(paths, reader), notes=notes)
     except store.StoreUnavailable as e:
+        # The text is the same for every cause; the note says which one it was.
+        if e.detail:
+            notes.append(f"note: {e.detail}")
         return Outcome(text=str(e), code=EXIT_REBUILDING, notes=notes)
     except (
         store.AmbiguousSession,
@@ -232,7 +273,12 @@ def brief(
     paths: Paths | None = None,
 ) -> Outcome:
     def body(p: Paths, reader: store.Reader) -> str:
-        result = store.brief(reader, project=project or default_project(p, cwd), hook=hook)
+        result = store.brief(
+            reader,
+            project=project or default_project(p, cwd),
+            project_given=project is not None,
+            hook=hook,
+        )
         return render.render_brief(result, as_json=as_json)
 
-    return _run(paths, body)
+    return _run(paths, body, ready_budget_s=HOOK_READY_BUDGET_S if hook else None)

@@ -3,6 +3,11 @@
 The text goes to an agent. Everything that was written in an earlier session (titles,
 prompts, commands, tool output) is shown as data: quoted or indented, under a line that
 names its kind, so it cannot be read as the words of the current user.
+
+A header or list line starts at column 0 with an address; text of a session never does.
+So every field that a session supplied and that goes on such a line (a tool name, a branch,
+a project name, a link) passes through ``_label`` first: one line, capped. Without that, a
+tool name with a newline in it could add a line that looks like another hit.
 """
 
 from __future__ import annotations
@@ -22,13 +27,21 @@ from cocomem.store import (
     ReadResult,
     SearchResult,
     SessionSummary,
+    one_line,
+    read_command,
 )
 
 HOOK_MAX_CHARS = 1500
 SEARCH_FURTHER = "To look further: cocomem search <words>. To read an item: cocomem read <address>."
 
 _TITLE_CHARS = 80
-_CELL_CHARS = 200
+_TOOL_CHARS = 60
+_BRANCH_CHARS = 80
+_PROJECT_CHARS = 60
+_REF_CHARS = 120
+_NAME_CHARS = 60  # agent, source, kind: short names
+_ID_CHARS = 120
+_CELL_CHARS = 2000
 _COLUMN_WIDTH = 40
 
 
@@ -37,29 +50,39 @@ def _json(value: Any) -> str:
 
 
 def format_time(ts: str | None) -> str:
-    """``2026-11-28 14:02`` in UTC, or ``-`` when there is no time."""
+    """``2026-11-28 14:02`` in UTC, or ``-`` when there is no time.
+
+    The time is a field of a session file too. One that is not a time, or is outside the
+    years the calendar has, is shown as it is: as a label, so on one line.
+    """
     if not ts:
         return "-"
     try:
         moment = datetime.fromisoformat(ts)
-    except ValueError:
-        return ts[:16].replace("T", " ")
-    if moment.tzinfo is not None:
-        moment = moment.astimezone(UTC)
-    return moment.strftime("%Y-%m-%d %H:%M")
+        if moment.tzinfo is not None:
+            moment = moment.astimezone(UTC)
+        return moment.strftime("%Y-%m-%d %H:%M")
+    except (ValueError, OverflowError):
+        return one_line(ts[:16].replace("T", " "), 16) or "-"
 
 
-def _one_line(text: str | None, limit: int) -> str:
-    flat = " ".join((text or "").split())
-    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+def _label(text: str | None, limit: int) -> str:
+    """A field a session supplied, made safe for a header or list line."""
+    return one_line(text, limit)
 
 
 def _quoted(text: str | None, limit: int = _TITLE_CHARS) -> str:
-    return '"' + _one_line(text, limit) + '"'
+    return '"' + _label(text, limit) + '"'
 
 
 def _kind(kind: str, tool: str | None) -> str:
-    return f"{kind}({tool})" if tool else kind
+    kind = _label(kind, _NAME_CHARS)
+    return f"{kind}({_label(tool, _TOOL_CHARS)})" if tool else kind
+
+
+def _address(short_id: str, seq: int | None = None) -> str:
+    short_id = _label(short_id, _ID_CHARS)
+    return short_id if seq is None else f"{short_id}:{seq}"
 
 
 def _count(n: int, singular: str, plural: str | None = None) -> str:
@@ -102,11 +125,16 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
     if result.widened:
         lines.append("No event has all the words. The search was widened to events with any.")
     for hit in result.hits:
-        head = [hit.address, _kind(hit.kind, hit.tool), format_time(hit.ts), hit.project_name]
+        head = [
+            _address(hit.short_id, hit.seq),
+            _kind(hit.kind, hit.tool),
+            format_time(hit.ts),
+            _label(hit.project_name, _PROJECT_CHARS),
+        ]
         if hit.title:
             head.append(_quoted(hit.title))
         lines.append("  ".join(head))
-        lines.append(f"    {hit.snippet}")
+        lines.append(f"    {_label(hit.snippet, len(hit.snippet))}")
     shown_to = result.offset + len(result.hits)
     if result.total_in_window > shown_to:
         total = f"{result.total_in_window:,}" + (
@@ -121,8 +149,9 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
 # --- read --------------------------------------------------------------------------------
 
 
-def _event_lines(short_id: str, event: ReadEvent) -> list[str]:
-    head = [f"{short_id}:{event.seq}", _kind(event.kind, event.tool), format_time(event.ts)]
+def _event_lines(result: ReadResult, event: ReadEvent) -> list[str]:
+    short_id = result.session.short_id
+    head = [_address(short_id, event.seq), _kind(event.kind, event.tool), format_time(event.ts)]
     if event.turn is not None:
         head.append(f"turn {event.turn}")
     if event.is_error:
@@ -135,10 +164,10 @@ def _event_lines(short_id: str, event: ReadEvent) -> list[str]:
             "raise --event-chars to see them]"
         )
     if event.truncated:
-        lines.append(
-            "  [the stored text was capped; the whole record: "
-            f"cocomem read {short_id}:{event.seq} --around 0 --raw]"
+        whole = read_command(
+            short_id, seq=event.seq, around=0, source=result.scope_source, raw=True
         )
+        lines.append(f"  [the stored text was capped; the whole record: {whole}]")
     return lines
 
 
@@ -146,18 +175,27 @@ def render_read(result: ReadResult, as_json: bool = False) -> str:
     if as_json:
         return _json(dataclasses.asdict(result))
     session = result.session
-    head = ["Session", session.short_id, session.agent, session.project_name]
+    head = [
+        "Session",
+        _address(session.short_id),
+        _label(session.agent, _NAME_CHARS),
+        _label(session.project_name, _PROJECT_CHARS),
+    ]
     if session.branch:
-        head.append(f"branch {session.branch}")
+        head.append(f"branch {_label(session.branch, _BRANCH_CHARS)}")
     if session.title:
         head.append(_quoted(session.title))
     lines = ["  ".join(head)]
 
     if result.turns is not None:
-        lines.append(f"  id {session.session_id}  source {session.source}")
+        lines.append(
+            f"  id {_label(session.session_id, _ID_CHARS)}  "
+            f"source {_label(session.source, _NAME_CHARS)}"
+        )
         if session.parent_session_id:
             name = f" {_quoted(session.agent_name)}" if session.agent_name else ""
-            lines.append(f"  subagent{name} of session {session.parent_session_id}")
+            parent = _label(session.parent_session_id, _ID_CHARS)
+            lines.append(f"  subagent{name} of session {parent}")
         lines.append(
             f"  {format_time(session.started_at)} to {format_time(session.last_event_at)}  "
             f"{_count(session.n_prompts, 'prompt')}  "
@@ -169,13 +207,25 @@ def render_read(result: ReadResult, as_json: bool = False) -> str:
             lines.append("Turns (turn, first record, time, first line of the prompt):")
         for turn in result.turns:
             lines.append(
-                f"  {turn.turn}  {session.short_id}:{turn.first_seq}  "
+                f"  {turn.turn}  {_address(session.short_id, turn.first_seq)}  "
                 f"{format_time(turn.started_at)}  {_quoted(turn.prompt, 120)}"
             )
-        lines.append(
-            f"Read a turn: cocomem read {session.short_id} --turn <turn>. "
-            f"Read around a record: cocomem read {session.short_id}:<seq>"
-        )
+        # Real commands, not patterns: each can be run as it is, and changed from there.
+        source = result.scope_source
+        if result.turns:
+            first = result.turns[0]
+            lines.append(
+                "Read a turn, for example: "
+                + read_command(session.short_id, turn=first.turn, source=source)
+            )
+            lines.append(
+                "Read around a record, for example: "
+                + read_command(session.short_id, seq=first.first_seq, source=source)
+            )
+        else:
+            lines.append(
+                "Read its records: " + read_command(session.short_id, from_seq=0, source=source)
+            )
         return "\n".join(lines)
 
     span = f"records {result.first_seq}-{result.last_seq}"
@@ -189,7 +239,7 @@ def render_read(result: ReadResult, as_json: bool = False) -> str:
             lines.append(f"No events in {span}.")
         for event in result.events:
             lines.append("")
-            lines.extend(_event_lines(session.short_id, event))
+            lines.extend(_event_lines(result, event))
     if result.continuation:
         lines.append("")
         lines.append(f"More in this range. Continue with: {result.continuation}")
@@ -207,15 +257,19 @@ def render_sessions(sessions: Sequence[SessionSummary], as_json: bool = False) -
     several_projects = len({s.project_id for s in sessions}) > 1
     lines: list[str] = []
     for s in sessions:
-        parts = [s.short_id, format_time(s.last_event_at), s.agent]
+        parts = [
+            _address(s.short_id),
+            format_time(s.last_event_at),
+            _label(s.agent, _NAME_CHARS),
+        ]
         if several_projects:
-            parts.append(s.project_name)
-        parts.append(s.branch or "-")
+            parts.append(_label(s.project_name, _PROJECT_CHARS))
+        parts.append(_label(s.branch, _BRANCH_CHARS) or "-")
         parts.append(_count(s.n_prompts, "prompt"))
         parts.append(_count(s.n_tool_calls, "tool call"))
         if s.parent_session_id:
             parts.append("subagent" + (f" {_quoted(s.agent_name)}" if s.agent_name else ""))
-        parts.extend(s.pr_refs)
+        parts.extend(_label(ref, _REF_CHARS) for ref in s.pr_refs)
         if s.title:
             parts.append(_quoted(s.title))
         lines.append("  ".join(parts))
@@ -230,7 +284,11 @@ def _cell(value: Any) -> str:
         return "NULL"
     if isinstance(value, bytes):
         return f"<{len(value)} bytes>"
-    return _one_line(str(value), _CELL_CHARS)
+    text = str(value)
+    if len(text) <= _CELL_CHARS:
+        return one_line(text, _CELL_CHARS)
+    left_out = len(text) - _CELL_CHARS
+    return one_line(text[:_CELL_CHARS], _CELL_CHARS) + f"… [+{left_out:,} characters]"
 
 
 def _json_cell(value: Any) -> Any:
@@ -248,7 +306,8 @@ def render_query(result: QueryResult, as_json: bool = False) -> str:
         )
     if not result.columns:
         return "The statement returns no columns."
-    table = [result.columns] + [[_cell(v) for v in row] for row in result.rows]
+    names = [_label(name, _TITLE_CHARS) for name in result.columns]
+    table = [names] + [[_cell(v) for v in row] for row in result.rows]
     widths = [
         min(_COLUMN_WIDTH, max(len(row[i]) for row in table)) for i in range(len(result.columns))
     ]
@@ -274,11 +333,11 @@ def _brief_sections(result: BriefResult) -> list[tuple[str, list[str]]]:
 
     recent = []
     for s in result.recent_sessions:
-        parts = [s.address, format_time(s.last_event_at)]
+        parts = [_label(s.address, _ID_CHARS), format_time(s.last_event_at)]
         if s.branch:
-            parts.append(s.branch)
+            parts.append(_label(s.branch, _BRANCH_CHARS))
         parts.append(_quoted(s.title, 120) if s.title else "(no title)")
-        parts.extend(s.pr_refs)
+        parts.extend(_label(ref, _REF_CHARS) for ref in s.pr_refs)
         recent.append("  ".join(parts))
     sections.append(("Recent sessions (read one: cocomem read <id>)", recent))
 
@@ -286,7 +345,8 @@ def _brief_sections(result: BriefResult) -> list[tuple[str, list[str]]]:
         (
             "Unfinished work: the last prompt of the session has no answer",
             [
-                f"{u.address}  {format_time(u.started_at)}  {_quoted(u.prompt, 120)}"
+                f"{_label(u.address, _ID_CHARS)}  {format_time(u.started_at)}  "
+                f"{_quoted(u.prompt, 120)}"
                 for u in result.unfinished
             ],
         )
@@ -296,7 +356,7 @@ def _brief_sections(result: BriefResult) -> list[tuple[str, list[str]]]:
             "Most-edited files, last 30 days",
             [
                 f"{_quoted(f.path, 120)}  {_count(f.n_edits, 'edit')} in "
-                f"{_count(f.n_sessions, 'session')}  latest {f.address}"
+                f"{_count(f.n_sessions, 'session')}  latest {_label(f.address, _ID_CHARS)}"
                 for f in result.edited_files
             ],
         )
@@ -306,7 +366,7 @@ def _brief_sections(result: BriefResult) -> list[tuple[str, list[str]]]:
             "Commands that worked, last 30 days",
             [
                 f"{_quoted(c.command, 120)}  ok {c.n_ok:,}, failed {c.n_failed:,}  "
-                f"latest ok {c.address}"
+                f"latest ok {_label(c.address, _ID_CHARS)}"
                 for c in result.working_commands
             ],
         )
@@ -316,7 +376,7 @@ def _brief_sections(result: BriefResult) -> list[tuple[str, list[str]]]:
             "Commands that failed more than once, last 30 days",
             [
                 f"{_quoted(c.command, 120)}  failed {c.n_failed:,}, ok {c.n_ok:,}  "
-                f"latest failure {c.address}"
+                f"latest failure {_label(c.address, _ID_CHARS)}"
                 for c in result.failing_commands
             ],
         )

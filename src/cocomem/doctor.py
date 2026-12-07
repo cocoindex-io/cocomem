@@ -6,13 +6,21 @@ import os
 import sqlite3
 import stat
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path, PurePath
 
-from cocomem import discovery, schema
-from cocomem.adapters import adapter_for, base
+from cocomem import discovery, ingest, integrations, schema
+from cocomem.adapters import all_adapters, base
 from cocomem.adapters.base import Adapter
 from cocomem.paths import Paths
-from cocomem.settings import SettingsError, load_settings
+from cocomem.settings import ExcludeSpec, Settings, SettingsError, SourceSpec, load_settings
+
+Report = Callable[[str], None]  # adds one line to the report
+
+
+class InspectError(Exception):
+    """``doctor --file`` cannot show the file. The message is for the user."""
+
 
 _FREE_THREADED = (
     "this Python is a free-threaded build; CocoIndex is about 30 times slower on it "
@@ -64,11 +72,7 @@ def run_checks(paths: Paths, *, free_threaded: bool) -> tuple[bool, str]:
         if not Path(spec.root).is_dir():
             bad(f"source {spec.name}: {spec.root} is not a directory")
             continue
-        try:
-            adapter = adapter_for(spec.agent)
-        except ValueError as e:
-            bad(f"source {spec.name}: {e}")
-            continue
+        adapter = all_adapters()[spec.agent]  # the settings admit only known agents
         n = len({sid for _rel, sid in discovery.iter_session_files(adapter, Path(spec.root))})
         good(f"source {spec.name}: {n:,} sessions in {spec.root}")
         several = discovery.sessions_with_several_files(spec)
@@ -89,7 +93,7 @@ def run_checks(paths: Paths, *, free_threaded: bool) -> tuple[bool, str]:
 
     _check_daemon(paths, good, warn, bad)
     _check_store(paths, good, warn, bad)
-    _check_integrations(specs, good, warn)
+    _check_integrations(settings, good, warn)
     return ok, "\n".join(lines)
 
 
@@ -99,18 +103,25 @@ def _is_known_pair(files: list[str]) -> bool:
     return len(stems) == 1
 
 
-def _check_daemon(paths: Paths, good, warn, bad) -> None:  # type: ignore[no-untyped-def]
+def _check_daemon(paths: Paths, good: Report, warn: Report, bad: Report) -> None:
     if os.environ.get("COCOMEM_NO_DAEMON") == "1":
         warn("COCOMEM_NO_DAEMON=1: the daemon is not contacted")
         return
-    try:
-        from cocomem.daemon import client
+    from cocomem.daemon import client, protocol
 
+    try:
         status = client.status(paths)
-    except Exception as e:  # noqa: BLE001
+    except (client.DaemonError, OSError) as e:
         bad(f"the daemon is not reachable: {e} (log: {paths.daemon_log})")
         return
-    good(f"daemon: {status.phase}")
+    if status.phase == protocol.PHASE_FAILED:
+        reason = status.errors[0] if status.errors else "see the log"
+        bad(
+            f"the daemon no longer updates the index: {reason} (log: {paths.daemon_log}); "
+            "run: cocomem daemon restart"
+        )
+    else:
+        good(f"daemon: {status.phase}")
     for source in status.sources:
         if source.error:
             bad(f"source {source.name}: {source.error}")
@@ -118,7 +129,7 @@ def _check_daemon(paths: Paths, good, warn, bad) -> None:  # type: ignore[no-unt
         warn(f"failed to index: {line}")
 
 
-def _check_store(paths: Paths, good, warn, bad) -> None:  # type: ignore[no-untyped-def]
+def _check_store(paths: Paths, good: Report, warn: Report, bad: Report) -> None:
     if not paths.store_db.exists():
         bad("the index does not exist yet")
         return
@@ -161,21 +172,15 @@ def _check_store(paths: Paths, good, warn, bad) -> None:  # type: ignore[no-unty
         bad(f"the index cannot be read: {e}")
 
 
-def _check_integrations(specs, good, warn) -> None:  # type: ignore[no-untyped-def]
-    from cocomem.integrations import claude_code, codex
-
-    for spec in specs:
-        if spec.agent == "claude-code":
-            profile = Path(spec.root).parent
-            if claude_code.is_installed(profile):
-                good(f"Claude Code integration installed in {profile}")
-            else:
-                warn(f"no Claude Code integration in {profile}; run: cocomem install claude-code")
-        elif spec.agent == "codex":
-            if codex.is_installed(Path(spec.root)):
-                good("Codex integration installed")
-            else:
-                warn("no Codex integration; run: cocomem install codex")
+def _check_integrations(settings: Settings, good: Report, warn: Report) -> None:
+    for target in integrations.targets(settings):
+        if target.is_installed():
+            good(f"{target.agent} integration installed in {target.folder}")
+        else:
+            warn(
+                f"no {target.agent} integration in {target.folder}; "
+                f"run: cocomem install {target.agent}"
+            )
 
 
 def _relative_to_source(adapter: Adapter, path: Path) -> PurePath | None:
@@ -189,18 +194,24 @@ def _relative_to_source(adapter: Adapter, path: Path) -> PurePath | None:
 
 
 def inspect_file(path: Path, agent: str) -> str:
-    """Parse one session file and show its record types and the rows it would give."""
-    from cocomem.identity import resolve_checkout
-    from cocomem.model import Checkout
-    from cocomem.normalize import normalize
-    from cocomem.settings import SourceSpec
+    """Parse one session file and show its record types and the rows it would give.
 
-    adapter = adapter_for(agent)
+    The rows are those the pipeline would write for the file, with no exclusion applied.
+    """
+    adapter = all_adapters().get(agent)
+    if adapter is None:
+        raise InspectError(f"The agent must be one of: {', '.join(all_adapters())}.")
     rel = _relative_to_source(adapter, path)
     if rel is None:
-        return f"{path} is not a {agent} session file."
-    data = path.read_bytes()
-    text = adapter.decode(rel, data)
+        raise InspectError(f"{path} is not a {agent} session file.")
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        raise InspectError(f"{path} cannot be read: {e.strerror or e}") from e
+    try:
+        text = adapter.decode(rel, data)
+    except base.DecodeError as e:
+        raise InspectError(f"{path} cannot be decoded: {e}") from e
     types: Counter[str] = Counter()
     for line in base.iter_lines(text):
         if line.obj is None:
@@ -211,24 +222,19 @@ def inspect_file(path: Path, agent: str) -> str:
         if isinstance(payload, dict) and payload.get("type"):
             kind += f" / {payload['type']}"
         types[kind] += 1
-    raw = adapter.parse(rel, data)
-    try:
-        checkout = resolve_checkout(raw.cwd, raw.repo_url)
-    except Exception:  # noqa: BLE001
-        checkout = Checkout(project_id="unknown", project_name="unknown", checkout_root=raw.cwd)
-    src = SourceSpec(name="doctor", agent=agent, root=str(path.parent))
-    rows = normalize(raw, checkout, src, str(path), path.name.endswith(".zst"))
-    kinds = Counter(e.kind for e in rows.events)
-    out = [
-        f"{path}",
-        f"session {raw.session_id}  project {checkout.project_id}",
-        "",
-        "record types:",
-    ]
+    out = [f"{path}", "", "record types:"]
     out += [f"  {n:>7,}  {t}" for t, n in types.most_common()]
+
+    src = SourceSpec(name="doctor", agent=agent, root=str(path.parent))
+    rows = ingest.session_rows(rel, path, data, src, ExcludeSpec())
+    if rows is None:
+        return "\n".join([*out, "", "rows: none; the file holds no conversation"])
+    kinds = Counter(e.kind for e in rows.events)
+    session = rows.session
     out += [
         "",
-        f"unknown record types: {raw.n_unknown_records:,}   bad lines: {raw.n_bad_lines:,}",
+        f"session {session.session_id}  project {session.project_id}",
+        f"unknown record types: {session.n_unknown_records:,}   bad lines: {session.n_bad_lines:,}",
         "",
         "rows:",
         f"  {len(rows.events):>7,}  events  ("

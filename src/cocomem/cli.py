@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 import sysconfig
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
@@ -19,11 +19,16 @@ from cocomem.settings import (
     Settings,
     SettingsError,
     Source,
+    exclude_path,
+    expand,
     is_set_up,
     is_supervised,
     load_settings,
     save_settings,
 )
+
+if TYPE_CHECKING:
+    from cocomem.daemon import protocol
 
 app = typer.Typer(
     name="cocomem",
@@ -233,7 +238,7 @@ def brief(
     _finish(ops.brief(project=project, as_json=as_json, paths=_paths()))
 
 
-def _hook_output(run) -> None:  # type: ignore[no-untyped-def]
+def _hook_output(run: Callable[[], ops.Outcome]) -> None:
     """A hook must never block or break an agent session: print nothing on any failure."""
     try:
         if not is_set_up(get_paths()):
@@ -241,7 +246,7 @@ def _hook_output(run) -> None:  # type: ignore[no-untyped-def]
         outcome = run()
         if outcome.code == ops.EXIT_OK and outcome.text:
             typer.echo(outcome.text)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - the one place where every failure is silent, by contract
         return
 
 
@@ -292,9 +297,16 @@ def init(
         typer.echo("\nNo Claude Code or Codex sessions were found. Nothing to index.", err=True)
         raise typer.Exit(ops.EXIT_ERROR)
 
-    known = {s.root: s for s in (current.sources if current else [])}
-    chosen: list[Source] = []
-    enabled_before = {s.root for s in known.values() if s.enabled}
+    # A source that is set up already is found again by its real path, however its root is
+    # written. The others are new: each gets a name that no source has.
+    sources: list[Source] = list(current.sources) if current else []
+    set_up: dict[str, Source] = {}  # found root -> the source that has it
+    for f in supported:
+        real = f.source().real_root()
+        same = [s for s in sources if s.real_root() == real]
+        if same:
+            set_up[f.root] = next((s for s in same if s.enabled), same[0])
+    enabled_before = {root for root, s in set_up.items() if s.enabled}
     if interactive:
         import questionary
 
@@ -315,15 +327,18 @@ def init(
     else:
         selected = enabled_before if current else {f.root for f in supported}
 
+    names = {s.name for s in sources}
     for f in supported:
-        prior = known.pop(f.root, None)
-        source = prior or f.source()
+        source = set_up.get(f.root)
+        if source is None:
+            source = f.source()
+            source.name = _free_name(source.name, names)
+            names.add(source.name)
+            sources.append(source)
         source.enabled = f.root in selected
-        chosen.append(source)
-    chosen.extend(known.values())  # sources the user added by hand stay as they are
 
     settings = current or Settings()
-    settings.sources = chosen
+    settings.sources = sources
     try:
         save_settings(paths, settings)
     except SettingsError as e:
@@ -350,14 +365,28 @@ def init(
         ).ask():
             _install_agents(settings)
         if questionary.confirm("Run cocomem in the background at login?", default=True).ask():
-            _daemon_install(paths)
+            _daemon_install(paths)  # a failure is reported, and indexing goes on without it
 
     _wait_until_live(paths)
     typer.echo('\nTry:  cocomem search "<something you worked on>"')
 
 
+def _free_name(name: str, taken: set[str]) -> str:
+    """The name, or the name with a number, that no source has yet."""
+    candidate, n = name, 2
+    while candidate in taken:
+        candidate = f"{name[:29]}-{n}"
+        n += 1
+    return candidate
+
+
+def _failure_text(status: protocol.StatusOk) -> str:
+    """Why the live update stopped. The daemon puts the reason first among its errors."""
+    return status.errors[0] if status.errors else "see the daemon log"
+
+
 def _wait_until_live(paths: Paths) -> None:
-    from cocomem.daemon import client
+    from cocomem.daemon import client, protocol
 
     typer.echo("Indexing…")
     started = time.monotonic()
@@ -365,13 +394,16 @@ def _wait_until_live(paths: Paths) -> None:
     while True:
         try:
             status = client.status(paths)
-        except Exception as e:  # noqa: BLE001
+        except (client.DaemonError, OSError) as e:
             typer.echo(f"The daemon did not start: {e}", err=True)
             raise typer.Exit(ops.EXIT_ERROR) from None
         n_sessions = status.counts.get("sessions", 0)
         n_events = status.counts.get("events", 0)
         line = f"  {n_sessions:,} sessions, {n_events:,} events"
-        if status.phase == "live":
+        if status.phase == protocol.PHASE_FAILED:
+            typer.echo(f"Indexing stopped with an error: {_failure_text(status)}", err=True)
+            raise typer.Exit(ops.EXIT_ERROR)
+        if status.phase == protocol.PHASE_LIVE:
             typer.echo(f"{line} in {time.monotonic() - started:.0f} s.")
             for name, problem in ((s.name, s.error) for s in status.sources if s.error):
                 typer.echo(f"  warning: source {name}: {problem}", err=True)
@@ -382,19 +414,25 @@ def _wait_until_live(paths: Paths) -> None:
         time.sleep(0.5)
 
 
-def _install_agents(settings: Settings) -> None:
-    from cocomem.integrations import claude_code, codex
+def _run_integration(action: Callable[[], list[str]], nothing: str) -> bool:
+    """Install or uninstall into one place, and print what was done. False when it failed."""
+    from cocomem.integrations import IntegrationError
 
-    for source in settings.sources:
-        if not source.enabled:
-            continue
-        if source.agent == "claude-code":
-            profile = Path(os.path.expanduser(source.root)).parent
-            for line in claude_code.install(profile):
-                typer.echo(f"  {line}")
-        elif source.agent == "codex":
-            for line in codex.install(Path(os.path.expanduser(source.root))):
-                typer.echo(f"  {line}")
+    try:
+        done = action()
+    except (IntegrationError, OSError) as e:
+        typer.echo(str(e), err=True)
+        return False
+    for line in done or [nothing]:
+        typer.echo(line)
+    return True
+
+
+def _install_agents(settings: Settings) -> None:
+    from cocomem import integrations
+
+    for target in integrations.targets(settings):
+        _run_integration(target.install, f"{target.agent} is set up in {target.folder} already")
 
 
 @app.command()
@@ -419,28 +457,24 @@ def uninstall(
 
 
 def _install_or_uninstall(agent: str, profiles: list[Path] | None, *, install: bool) -> None:
-    from cocomem.integrations import claude_code, codex
+    from cocomem import integrations
 
     paths = _paths()
-    targets = [p.expanduser() for p in profiles or []]
-    if not targets:
-        settings = _settings(paths)
-        for source in settings.sources:
-            if source.agent != agent:
-                continue
-            root = Path(os.path.expanduser(source.root))
-            targets.append(root.parent if agent == "claude-code" else root)
-    if agent not in ("claude-code", "codex"):
-        typer.echo("The agent must be claude-code or codex.", err=True)
+    if agent not in integrations.AGENTS:
+        typer.echo(f"The agent must be one of: {', '.join(integrations.AGENTS)}.", err=True)
         raise typer.Exit(ops.EXIT_USAGE)
+    targets = [integrations.Target(agent, expand(str(p))) for p in profiles or []]
     if not targets:
-        typer.echo(f"No {agent} source is set up. Give --profile <folder>.", err=True)
+        targets = integrations.targets(_settings(paths), agent)
+    if not targets:
+        typer.echo(f"No {agent} source is enabled. Give --profile <folder>.", err=True)
         raise typer.Exit(ops.EXIT_USAGE)
-    module = claude_code if agent == "claude-code" else codex
+    ok = True
     for target in targets:
-        done = module.install(target) if install else module.uninstall(target)
-        for line in done or [f"nothing to do in {target}"]:
-            typer.echo(line)
+        action = target.install if install else target.uninstall
+        ok = _run_integration(action, f"nothing to do in {target.folder}") and ok
+    if not ok:
+        raise typer.Exit(ops.EXIT_ERROR)
 
 
 # --- sources and exclusions --------------------------------------------------------------
@@ -464,6 +498,8 @@ def sources_add(
     """Add a source."""
     paths = _paths()
     settings = _settings(paths)
+    # The daemon runs in another directory, so a relative root is made absolute here.
+    root = root if root.startswith("~") else str(expand(root))
     settings.sources.append(Source(name=name, agent=agent, root=root))
     _save(paths, settings)
 
@@ -522,6 +558,12 @@ def _exclude_edit(kind: str, value: str, *, add: bool) -> None:
         raise typer.Exit(ops.EXIT_USAGE)
     paths = _paths()
     settings = _settings(paths)
+    if kind == "path":
+        try:
+            value = exclude_path(value)
+        except SettingsError as e:
+            typer.echo(str(e), err=True)
+            raise typer.Exit(ops.EXIT_USAGE) from None
     ex = settings.exclude
     values = {"path": list(ex.paths), "project": list(ex.projects), "session": list(ex.sessions)}
     if add and value not in values[kind]:
@@ -543,7 +585,11 @@ def _exclude_edit(kind: str, value: str, *, add: bool) -> None:
 def exclude_add(
     kind: Annotated[str, typer.Argument(help="path, project or session.")],
     value: Annotated[
-        str, typer.Argument(help="A glob on the working directory, a project id, or a session id.")
+        str,
+        typer.Argument(
+            help="A working directory or a glob of it (absolute, or from ~), "
+            "a project id, or a session id."
+        ),
     ],
 ) -> None:
     """Stop indexing some sessions. The session files are not touched."""
@@ -572,13 +618,13 @@ def exclude_list() -> None:
 def status() -> None:
     """Show the daemon, the sources, and what is indexed."""
     from cocomem import discovery
-    from cocomem.daemon import client
+    from cocomem.daemon import client, protocol
 
     paths = _paths()
     settings = _settings(paths)
     try:
         st = client.status(paths)
-    except Exception as e:  # noqa: BLE001
+    except (client.DaemonError, OSError) as e:
         typer.echo(f"The daemon is not reachable: {e}", err=True)
         raise typer.Exit(ops.EXIT_ERROR) from None
     typer.echo(f"daemon: {st.phase}" + (" (login service)" if is_supervised(settings) else ""))
@@ -592,6 +638,13 @@ def status() -> None:
         typer.echo(f"note: {len(duplicates)} session ids are in more than one source.")
     for line in st.errors[-10:]:
         typer.echo(f"  failed: {line}")
+    if st.phase == protocol.PHASE_FAILED:
+        typer.echo(
+            f"problem: the index is no longer updated: {_failure_text(st)}. "
+            "Run: cocomem daemon restart",
+            err=True,
+        )
+        raise typer.Exit(ops.EXIT_ERROR)
 
 
 @app.command()
@@ -603,7 +656,7 @@ def reindex() -> None:
     _settings(paths)
     try:
         client.request_rebuild(paths)
-    except Exception as e:  # noqa: BLE001
+    except (client.DaemonError, OSError) as e:
         typer.echo(f"Reindex failed: {e}", err=True)
         raise typer.Exit(ops.EXIT_ERROR) from None
     _wait_until_live(paths)
@@ -620,7 +673,11 @@ def doctor(
     from cocomem import doctor as doctor_mod
 
     if file is not None:
-        typer.echo(doctor_mod.inspect_file(file, agent))
+        try:
+            typer.echo(doctor_mod.inspect_file(file, agent))
+        except doctor_mod.InspectError as e:
+            typer.echo(str(e), err=True)
+            raise typer.Exit(ops.EXIT_USAGE) from None
         return
     ok, text = doctor_mod.run_checks(get_paths(), free_threaded=_is_free_threaded())
     typer.echo(text)
@@ -648,7 +705,11 @@ def daemon_stop() -> None:
             err=True,
         )
         raise typer.Exit(ops.EXIT_USAGE)
-    stopped = client.stop_running_daemon(paths)
+    try:
+        stopped = client.stop_running_daemon(paths)
+    except (client.DaemonError, OSError) as e:
+        typer.echo(f"The daemon could not be stopped: {e}", err=True)
+        raise typer.Exit(ops.EXIT_ERROR) from None
     typer.echo("Stopped." if stopped else "The daemon was not running.")
 
 
@@ -661,20 +722,24 @@ def daemon_restart() -> None:
     _settings(paths)
     try:
         client.restart_daemon(paths)
-    except Exception as e:  # noqa: BLE001
+    except (client.DaemonError, OSError) as e:
         typer.echo(f"Restart failed: {e}", err=True)
         raise typer.Exit(ops.EXIT_ERROR) from None
     typer.echo("Restarted.")
 
 
-def _daemon_install(paths: Paths) -> None:
-    from cocomem.daemon import service
+def _daemon_install(paths: Paths) -> bool:
+    """Set up the login service, and print what was done. False when it failed."""
+    from cocomem.daemon import client, service
 
     try:
-        for line in service.install_service(paths):
-            typer.echo(f"  {line}")
-    except Exception as e:  # noqa: BLE001
+        done = service.install_service(paths)
+    except (service.ServiceError, client.DaemonError, OSError) as e:
         typer.echo(f"Could not install the login service: {e}", err=True)
+        return False
+    for line in done:
+        typer.echo(f"  {line}")
+    return True
 
 
 @daemon_app.command("install")
@@ -682,17 +747,23 @@ def daemon_install() -> None:
     """Run the daemon at login, as a launchd agent or a systemd user service."""
     paths = _paths()
     _settings(paths)
-    _daemon_install(paths)
+    if not _daemon_install(paths):
+        raise typer.Exit(ops.EXIT_ERROR)
 
 
 @daemon_app.command("uninstall")
 def daemon_uninstall() -> None:
     """Remove the login service."""
-    from cocomem.daemon import service
+    from cocomem.daemon import client, service
 
     paths = _paths()
     _settings(paths)
-    for line in service.uninstall_service(paths):
+    try:
+        done = service.uninstall_service(paths)
+    except (service.ServiceError, client.DaemonError, OSError) as e:
+        typer.echo(f"Could not remove the login service: {e}", err=True)
+        raise typer.Exit(ops.EXIT_ERROR) from None
+    for line in done:
         typer.echo(line)
 
 

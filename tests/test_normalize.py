@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 from pathlib import Path, PurePath
 
 import pytest
@@ -15,6 +16,7 @@ from builders import (
     FIXTURE_CODEX_ROOT,
     SUBAGENT_ID,
     Record,
+    claude_agent_name,
     claude_assistant,
     claude_custom_title,
     claude_pr_link,
@@ -28,8 +30,10 @@ from builders import (
     codex_file_change,
     codex_function_call,
     codex_function_output,
+    codex_line,
     codex_message,
     codex_session_meta,
+    codex_turn_context,
     fixture_claude_main,
     fixture_claude_subagent,
     fixture_codex,
@@ -81,14 +85,28 @@ def event_for_call(rows: SessionRows, records: list[Record], call_id: str, kind:
     raise AssertionError(f"no {kind} for {call_id}")
 
 
-def all_stored_texts(rows: SessionRows) -> list[str]:
-    texts = [event.text for event in rows.events]
-    texts += [turn.prompt for turn in rows.turns]
-    texts += [turn.answer for turn in rows.turns if turn.answer is not None]
-    texts += [command.command for command in rows.commands]
-    if rows.session.title is not None:
-        texts.append(rows.session.title)
-    return texts
+# Columns whose value does not come from the content of the session file: the source
+# name, the path of the file (and the session id in its name), and the project.
+NOT_FROM_THE_LOG = {"source", "session_id", "raw_path", "project_id", "project_name"}
+
+
+def all_stored_strings(rows: SessionRows) -> list[tuple[str, str]]:
+    """Every string a session stores, as (table.column, value)."""
+    tables: dict[str, list[object]] = {
+        "sessions": [rows.session],
+        "events": list(rows.events),
+        "turns": list(rows.turns),
+        "file_touches": list(rows.file_touches),
+        "commands": list(rows.commands),
+        "links": list(rows.links),
+    }
+    strings: list[tuple[str, str]] = []
+    for table, table_rows in tables.items():
+        for row in table_rows:
+            for name, value in dataclasses.asdict(row).items():  # type: ignore[call-overload]
+                if isinstance(value, str) and name not in NOT_FROM_THE_LOG:
+                    strings.append((f"{table}.{name}", value))
+    return strings
 
 
 # --- sessions of each agent --------------------------------------------------------------
@@ -372,7 +390,15 @@ def test_result_with_no_call_keeps_no_tool_name() -> None:
         ('cd "/my repo" && /usr/local/bin/cocomem search x', "cocomem"),
         ("cd /repo; make test", "make"),
         ("  uv run pytest", "uv"),
-        ("FOO=bar", "FOO=bar"),
+        # An assignment is never the program, with or without a command after it.
+        ("FOO=bar", ""),
+        ("API_KEY=[redacted]; curl x", "curl"),
+        ("OPENAI_API_KEY=[redacted]", ""),
+        ("A=1 && B=2 make all", "make"),
+        ("FOO=bar|cat", ""),
+        ("FOO=bar& wait", ""),
+        ('X=`date` "A=b"', ""),
+        ("OUT=$(cat a b) 'my tool' x", "my tool"),
         ("cd /repo", "cd"),
         ("git status|head", "git"),
         ("(cd sub && ls)", "ls"),
@@ -556,6 +582,7 @@ def test_redact_secret_formats(text: str, expected: str) -> None:
         f"session {A_UUID}",
         f"commit {A_GIT_HASH} and short 9fceb02",
         "task-list-with-a-long-hyphenated-name and risk-assessment-document",
+        "src/sk-learn-extensions-for-pipelines/model.py",
         "sorted(items, key=lambda item: item.name)",
         "if TOKEN == expected: MAX_TOKENS = 5",
         "A Bearer token is sent in the Authorization header.",
@@ -585,14 +612,22 @@ def test_redaction() -> None:
         claude_tool_result(
             "curl", f'aws_access_key_id = {AWS_KEY}\nCLIENT_SECRET="two words"\n{key_block}\ndone'
         ),
+        # The key is where the program of a command would be.
+        claude_assistant(
+            [
+                claude_tool_use("Bash", {"command": f"API_KEY={SK_KEY}; curl x"}, id="first"),
+                claude_tool_use("Bash", {"command": f"OPENAI_API_KEY={SK_KEY}"}, id="only"),
+                claude_tool_use("Bash", {"command": f"{SK_KEY} --help"}, id="bare"),
+            ]
+        ),
     ]
     rows = session_rows("claude-code", records)
 
     secrets = [SK_KEY, GITHUB_TOKEN, GITHUB_PAT, AWS_KEY, BEARER, KEY_LINE, KEY_BEGIN]
     secrets += ["live_abc123", "hunter two", "tok456", "two words"]
-    stored = all_stored_texts(rows)
-    for secret in secrets:
-        assert not any(secret in text for text in stored), secret
+    for column, value in all_stored_strings(rows):
+        for secret in secrets:
+            assert secret not in value, (column, secret)
 
     # Every place a text is stored was redacted, not just the events.
     turn = rows.turns[0]
@@ -600,16 +635,155 @@ def test_redaction() -> None:
     assert rows.events[0].text == turn.prompt
     assert turn.answer == "I stored [redacted] and [redacted] in the vault."
     assert rows.session.title == "Deploy with DEPLOY_TOKEN=[redacted]"
-    assert rows.commands[0].command == (
-        "STRIPE_API_KEY=[redacted] DB_PASSWORD=[redacted] "
-        'curl -H "Authorization: Bearer [redacted]" https://api.example.com'
-    )
-    assert rows.events[2].text == rows.commands[0].command
     assert rows.events[3].text == (
         "aws_access_key_id = [redacted]\nCLIENT_SECRET=[redacted]\n[redacted]\ndone"
     )
-    # Redaction of the command does not change what the program is.
-    assert rows.commands[0].program == "curl"
+    # The program is taken from the redacted command: it is the same program, and it is
+    # never the secret or an assignment.
+    assert [(c.command, c.program) for c in rows.commands] == [
+        (
+            "STRIPE_API_KEY=[redacted] DB_PASSWORD=[redacted] "
+            'curl -H "Authorization: Bearer [redacted]" https://api.example.com',
+            "curl",
+        ),
+        ("API_KEY=[redacted] curl x", "curl"),
+        ("OPENAI_API_KEY=[redacted]", ""),
+        ("[redacted] --help", "[redacted]"),
+    ]
+    assert rows.events[2].text == rows.commands[0].command
+
+
+def test_every_string_column_is_redacted() -> None:
+    """A secret in any field of the log reaches no column, whatever the column is for."""
+    secret = SK_KEY
+    cwd = f"/home/dev/{secret}"
+    claude = [
+        claude_custom_title(f"title {secret}"),
+        claude_agent_name(f"agent {secret}"),
+        claude_user(f"prompt {secret}", cwd=cwd, branch=f"fix/{secret}", ts=f"at {secret}"),
+        claude_assistant(
+            [
+                f"answer {secret}",
+                claude_tool_use(f"mcp__{secret}__run", {"arg": secret}, id="t1"),
+                claude_tool_use("Read", {"file_path": f"{cwd}/notes/{secret}.txt"}, id="t2"),
+                claude_tool_use("Write", {"file_path": f"/tmp/{secret}.txt", "content": secret}),
+                claude_tool_use("Bash", {"command": f"{secret} run"}, id="t3"),
+            ],
+            model=f"model-{secret}",
+            cwd=cwd,
+        ),
+        claude_tool_result("t1", f"result {secret}"),
+        claude_pr_link(f"acme/{secret}", 3),
+        claude_tool_result("t3", f"https://github.com/acme/{secret}/pull/4"),
+    ]
+    codex = [
+        codex_session_meta(
+            cwd=cwd,
+            branch=f"fix/{secret}",
+            parent_thread_id=f"thread-{secret}",
+            agent_nickname=f"nick {secret}",
+        ),
+        codex_turn_context(cwd=cwd, model=f"model-{secret}"),
+        codex_message("user", f"task {secret}", ts=f"at {secret}"),
+        codex_function_call(f"tool_{secret}", {"cmd": f"{secret} run"}, "c1"),
+        codex_function_output("c1", f"output {secret}"),
+        codex_command(f"{secret} run", 1),
+        codex_file_change({f"{cwd}/src/{secret}.rs": "add", f"/tmp/{secret}.rs": "update"}),
+        codex_line("compacted", {"message": f"summary {secret}"}),
+        codex_message("assistant", f"answer {secret}"),
+    ]
+    checkout = Checkout("github.com/acme/widgets", "widgets", checkout_root=cwd)
+    for agent, records in (("claude-code", claude), ("codex", codex)):
+        rows = session_rows(agent, records, checkout=checkout)
+        strings = all_stored_strings(rows)
+        assert [column for column, value in strings if secret in value] == [], agent
+        # The secret was there to redact, in each of these columns.
+        redacted = {column for column, value in strings if "[redacted]" in value}
+        assert redacted >= {
+            "sessions.agent_name",
+            "sessions.cwd",
+            "sessions.branch",
+            "sessions.model",
+            "events.tool",
+            "events.text",
+            "turns.prompt",
+            "turns.answer",
+            "file_touches.path",
+            "file_touches.abs_path",
+            "commands.command",
+            "commands.program",
+        }, agent
+        # A time that is not a time is not stored.
+        assert rows.events[0].ts is None
+        assert rows.turns[0].started_at is None
+        if agent == "claude-code":
+            assert {"sessions.title", "links.ref"} <= redacted
+            assert [link.ref for link in rows.links] == ["acme/[redacted]#3", "acme/[redacted]#4"]
+        else:
+            assert "sessions.parent_session_id" in redacted
+        assert rows.file_touches[0].path.startswith(("notes/", "src/"))
+
+
+def test_timestamps_are_kept_as_the_log_writes_them() -> None:
+    times = [
+        "2026-01-02T10:00:00.000Z",
+        "2026-01-02T10:00:01Z",
+        "2026-01-02T10:00:02.123456+00:00",
+        "2026-01-02 10:00:03",
+    ]
+    records = [claude_user(f"Prompt {i}.", ts=ts) for i, ts in enumerate(times)]
+    records.append(claude_user("No usable time.", ts="yesterday"))
+    rows = session_rows("claude-code", records)
+    assert [e.ts for e in rows.events] == [*times, None]
+    assert (rows.session.started_at, rows.session.last_event_at) == (times[0], times[-1])
+
+
+def test_lone_surrogates_do_not_reach_the_store() -> None:
+    # A JSON escape of half a surrogate pair parses to a string that cannot be encoded.
+    # SQLite refuses such a string, which would fail the whole session.
+    high, low = "\\ud83d", "\\ude00"
+
+    def with_escape(record: Record, marker: str, escape: str) -> str:
+        line = json.dumps(record)
+        assert marker in line
+        return line.replace(marker, escape)
+
+    claude: list[Record | str] = [
+        with_escape(claude_user("cut HIGH here"), "HIGH", high),
+        with_escape(claude_assistant("cut LOW here"), "LOW", low),
+        with_escape(
+            claude_assistant([claude_tool_use("Bash", {"command": "echo HIGH"}, id="t1")]),
+            "HIGH",
+            high,
+        ),
+        with_escape(claude_tool_result("t1", "out LOW HIGH"), "LOW HIGH", f"{low} {high}"),
+        # A whole pair, written as two escapes, is one character and is kept.
+        with_escape(claude_assistant("smile PAIR"), "PAIR", high + low),
+    ]
+    codex: list[Record | str] = [
+        codex_session_meta(),
+        with_escape(codex_message("user", "cut HIGH here"), "HIGH", high),
+        with_escape(codex_message("assistant", "cut LOW here"), "LOW", low),
+        # The arguments of a function call are JSON inside a JSON string.
+        with_escape(
+            codex_function_call("shell", {"command": ["bash", "-lc", "echo HIGH"]}, "c1"),
+            "HIGH",
+            "\\" + high,
+        ),
+        with_escape(codex_function_output("c1", "out LOW"), "LOW", low),
+        with_escape(codex_command("echo HIGH", 0), "HIGH", high),
+    ]
+    for agent, records in (("claude-code", claude), ("codex", codex)):
+        rows = session_rows(agent, records)
+        assert (rows.session.n_bad_lines, rows.session.n_events) == (0, 5)
+        for _column, value in all_stored_strings(rows):
+            value.encode("utf-8")  # raises on a lone surrogate
+        texts = [event.text for event in rows.events]
+        assert texts[0] == "cut \ufffd here"
+        assert texts[1] == "cut \ufffd here"
+        assert texts[2] == "echo \ufffd"
+    assert session_rows("claude-code", claude).events[4].text == "smile \U0001f600"
+    assert session_rows("claude-code", claude).events[3].text == "out \ufffd \ufffd"
 
 
 def test_redaction_runs_before_the_cap() -> None:

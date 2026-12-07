@@ -11,6 +11,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from cocomem.paths import ENV_DIR, Paths
@@ -18,6 +19,11 @@ from cocomem.settings import SettingsError, load_settings, save_settings
 
 SERVICE_LABEL = "io.cocoindex.cocomem"
 SYSTEMD_UNIT = "cocomem.service"
+
+# launchd unloads a service some time after ``bootout`` returns, and refuses a
+# ``bootstrap`` of the same label until then.
+_UNLOAD_TIMEOUT_S = 10.0
+_UNLOAD_POLL_S = 0.1
 
 
 class ServiceError(RuntimeError):
@@ -114,18 +120,25 @@ def systemd_unit(command: list[str], environment: dict[str, str], paths: Paths) 
     exec_start = " ".join(
         _systemd_quote(part.replace("%", "%%").replace("$", "$$")) for part in command
     )
+    # WorkingDirectory takes the rest of the line as it is, so no quotes; % is a specifier
+    # there too.
+    working_directory = str(paths.home).replace("%", "%%")
     lines = [
         "[Unit]",
         "Description=cocomem daemon: indexes the session history of coding agents",
-        # Restart for ever: without this, five quick restarts leave the unit failed.
-        "StartLimitIntervalSec=0",
+        # A daemon that cannot start is started again every 5 s, ten times, and then the
+        # unit is left failed: no process is started for ever, and `systemctl --user
+        # status` shows the failure. The default limit, five starts in 10 s, would never
+        # be reached with this RestartSec.
+        "StartLimitIntervalSec=300",
+        "StartLimitBurst=10",
         "",
         "[Service]",
         "Type=simple",
         f"ExecStart={exec_start}",
-        f"WorkingDirectory={paths.home}",
+        f"WorkingDirectory={working_directory}",
         "Restart=always",
-        "RestartSec=1",
+        "RestartSec=5",
     ]
     for key, value in environment.items():
         assignment = f"{key}={value}".replace("%", "%%")
@@ -156,10 +169,25 @@ def _launchd_domain() -> str:
     return f"gui/{os.getuid()}"
 
 
+def _launchd_unload_and_wait() -> None:
+    """Unload the launchd agent, and return when launchd no longer knows it."""
+    target = f"{_launchd_domain()}/{SERVICE_LABEL}"
+    _run(["launchctl", "bootout", target], check=False)
+    # launchctl has no call that waits for this, so ask until the service is not found.
+    deadline = time.monotonic() + _UNLOAD_TIMEOUT_S
+    while _run(["launchctl", "print", target], check=False).returncode == 0:
+        if time.monotonic() >= deadline:
+            raise ServiceError(
+                f"The earlier launchd agent {SERVICE_LABEL} did not unload within "
+                f"{_UNLOAD_TIMEOUT_S:.0f} s."
+            )
+        time.sleep(_UNLOAD_POLL_S)
+
+
 def _load(unit: Path) -> None:
     if _platform() == "darwin":
         # A second bootstrap of a loaded agent fails, so unload an earlier one first.
-        _run(["launchctl", "bootout", f"{_launchd_domain()}/{SERVICE_LABEL}"], check=False)
+        _launchd_unload_and_wait()
         _run(["launchctl", "bootstrap", _launchd_domain(), str(unit)], check=True)
     else:
         _run(["systemctl", "--user", "daemon-reload"], check=True)
@@ -197,11 +225,16 @@ def install_service(paths: Paths) -> list[str]:
     from cocomem.daemon import client
 
     unit = service_path()
-    load_settings(paths)  # fail before anything is changed when cocomem is not set up
+    # Fails before anything is changed when cocomem is not set up.
+    was_supervised = load_settings(paths).daemon.supervised
     if _platform() == "darwin":
         text = launchd_plist(service_command(), service_environment(), paths)
     else:
         text = systemd_unit(service_command(), service_environment(), paths)
+    try:
+        earlier: str | None = unit.read_text(encoding="utf-8")
+    except OSError:
+        earlier = None  # no service was installed before
 
     client.stop_running_daemon(paths)
     _set_supervised(paths, True)
@@ -210,17 +243,35 @@ def install_service(paths: Paths) -> list[str]:
         unit.write_text(text, encoding="utf-8")
         _load(unit)
     except (ServiceError, OSError) as e:
-        # Supervised with no supervisor would leave every client waiting for a daemon.
-        _unload()
-        unit.unlink(missing_ok=True)
-        _set_supervised(paths, False)
-        if isinstance(e, ServiceError):
-            raise
-        raise ServiceError(f"could not write {unit}: {e}") from e
+        restored = _roll_back(paths, unit, earlier, was_supervised)
+        problem = str(e) if isinstance(e, ServiceError) else f"could not write {unit}: {e}"
+        raise ServiceError(f"{problem}\n{restored}") from e
     return [
         f"Wrote {unit}",
         f"The daemon now runs at login, as the {_service_name()}.",
     ]
+
+
+def _roll_back(paths: Paths, unit: Path, earlier: str | None, was_supervised: bool) -> str:
+    """Undo a failed install. Returns a sentence that says what state is left."""
+    if earlier is None:
+        # Supervised with no supervisor would leave every client waiting for a daemon.
+        _unload()
+        unit.unlink(missing_ok=True)
+        _set_supervised(paths, False)
+        return "No login service is installed."
+    # A service was installed before, and the failed load has unloaded it. Put its file
+    # back and load it again, so a failed reinstall does not remove a service that worked.
+    try:
+        unit.write_text(earlier, encoding="utf-8")
+        _set_supervised(paths, was_supervised)
+        _load(unit)
+    except (ServiceError, OSError) as e:
+        return (
+            f"The earlier service file {unit} was put back, but it could not be loaded "
+            f"again ({e}). Run `cocomem daemon install` again, or `cocomem daemon uninstall`."
+        )
+    return f"The earlier login service ({unit}) was put back and runs again."
 
 
 def uninstall_service(paths: Paths) -> list[str]:

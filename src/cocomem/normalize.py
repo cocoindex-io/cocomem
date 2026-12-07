@@ -4,6 +4,10 @@ Shared by all adapters. A pure function of its arguments: it reads no file and n
 The rules, in order: turns, tool pairing, file touches, commands, links, echo removal,
 redaction, caps. Redaction runs on the full text and caps come last, so a cap cannot cut
 a secret in a way that hides it from the patterns.
+
+Every string a row takes from the log is redacted, once, and what is derived from it
+(a turn's prompt, a command's program) is derived from the redacted form. A time is not
+redacted: it is stored only when it has the form of a time.
 """
 
 from __future__ import annotations
@@ -71,8 +75,19 @@ _COMMIT_RE = re.compile(
 _GIT_RE = re.compile(r"\bgit\b")
 
 _CD_PREFIX_RE = re.compile(r"""cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*""")
-_ENV_PREFIX_RE = re.compile(r"""[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+""")
+# A `NAME=value` assignment and what separates it from the next word. It is matched at the
+# end of the command too, so that an assignment is never taken for the program.
+_ENV_PREFIX_RE = re.compile(
+    r"""[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\$\([^)]*\)|[^\s;&|"'])*"""
+    r"""(?:\s*(?:&&|;)\s*|\s+|$)"""
+)
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _FIRST_WORD_RE = re.compile(r"""(?:"([^"]*)"|'([^']*)'|([^\s;&|()<>]+))""")
+
+# An ISO 8601 date and time, as both agents write it.
+_TIMESTAMP_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
+)
 
 
 @dataclass
@@ -81,10 +96,10 @@ class _Turn:
 
     turn: int
     first_seq: int
-    prompt: str
     last_seq: int
     started_at: str | None
     ended_at: str | None
+    prompt_parts: list[str] = field(default_factory=list)  # redacted
     answer: str | None = None
     n_tool_calls: int = 0
     edited: set[str] = field(default_factory=set)
@@ -122,21 +137,15 @@ def normalize(
     for record in raw.records:
         if not record.blocks:
             continue
-        seq, ts = record.seq, record.ts
+        seq, ts = record.seq, _timestamp(record.ts)
         if ts is not None:
             started_at = started_at or ts
             last_event_at = ts
 
         # A record with a prompt or task block starts a turn; all its blocks belong to it.
-        prompt_texts = [b.text for b in record.blocks if b.kind in _TURN_START_KINDS]
-        if prompt_texts:
+        if any(b.kind in _TURN_START_KINDS for b in record.blocks):
             current = _Turn(
-                turn=len(turns),
-                first_seq=seq,
-                prompt="\n\n".join(prompt_texts),
-                last_seq=seq,
-                started_at=ts,
-                ended_at=ts,
+                turn=len(turns), first_seq=seq, last_seq=seq, started_at=ts, ended_at=ts
             )
             turns.append(current)
         elif current is not None:
@@ -149,6 +158,7 @@ def normalize(
             text = block.text
             tool = block.tool
             call = calls.get(block.tool_call_id) if block.tool_call_id is not None else None
+            found: list[tuple[str, str]] = []
 
             if kind == KIND_TOOL_RESULT:
                 if tool is None and call is not None:
@@ -159,12 +169,17 @@ def normalize(
                     # taken for this session's.
                     text = ECHO_PLACEHOLDER
                 else:
-                    for link in _result_links(text, call):
-                        links.setdefault(link, LinkRow(source, session_id, *link, seq, ts))
+                    found = list(_result_links(text, call))
             elif kind == KIND_LINK and block.link is not None:
-                links.setdefault(block.link, LinkRow(source, session_id, *block.link, seq, ts))
+                found = [block.link]
+            for link_kind, ref in found:
+                ref = redact(ref)
+                links.setdefault(
+                    (link_kind, ref), LinkRow(source, session_id, link_kind, ref, seq, ts)
+                )
 
-            stored, truncated = _stored_text(text, kind)
+            redacted = redact(text)
+            stored, truncated = _capped(redacted, kind)
             events.append(
                 EventRow(
                     source=source,
@@ -174,7 +189,7 @@ def normalize(
                     turn=turn,
                     ts=ts,
                     kind=kind,
-                    tool=tool,
+                    tool=_redacted(tool),
                     text=stored,
                     truncated=int(truncated),
                     is_error=int(block.is_error),
@@ -199,6 +214,8 @@ def normalize(
                         if block.tool_call_id is not None
                         else None
                     )
+                    # The event text of a Bash call is its command, already redacted.
+                    safe_command = redacted if command == text else redact(command)
                     commands.append(
                         CommandRow(
                             source=source,
@@ -207,8 +224,8 @@ def normalize(
                             block=index,
                             turn=turn,
                             ts=ts,
-                            command=_stored_text(command, kind)[0],
-                            program=command_program(command),
+                            command=_capped(safe_command, kind)[0],
+                            program=command_program(safe_command),
                             ok=None if failed is None else int(not failed),
                         )
                     )
@@ -222,7 +239,7 @@ def normalize(
                         turn=turn,
                         ts=ts,
                         command=stored,
-                        program=command_program(text),
+                        program=command_program(redacted),
                         ok=int(not block.is_error),
                     )
                 )
@@ -230,28 +247,31 @@ def normalize(
                 touched.extend(block.changes or [])
             elif kind == KIND_ANSWER and current is not None:
                 current.answer = stored
+            elif kind in _TURN_START_KINDS and current is not None:
+                current.prompt_parts.append(redacted)
 
             seen_paths: set[str] = set()
             for path, op in touched:
                 abs_path = _absolute_path(path, raw.cwd)
-                if abs_path in seen_paths:
+                safe_abs_path = redact(abs_path)
+                if safe_abs_path in seen_paths:
                     continue
-                seen_paths.add(abs_path)
+                seen_paths.add(safe_abs_path)
                 file_touches.append(
                     FileTouchRow(
                         source=source,
                         session_id=session_id,
                         seq=seq,
                         block=index,
-                        abs_path=abs_path,
+                        abs_path=safe_abs_path,
                         turn=turn,
                         ts=ts,
-                        path=relative_path(abs_path, checkout.checkout_root),
+                        path=redact(relative_path(abs_path, checkout.checkout_root)),
                         op=op,
                     )
                 )
                 if current is not None and op in (OP_EDIT, OP_WRITE):
-                    current.edited.add(abs_path)
+                    current.edited.add(safe_abs_path)
 
     turn_rows = [
         TurnRow(
@@ -262,7 +282,7 @@ def normalize(
             last_seq=t.last_seq,
             started_at=t.started_at,
             ended_at=t.ended_at,
-            prompt=_stored_text(t.prompt, KIND_PROMPT)[0],
+            prompt=_capped("\n\n".join(t.prompt_parts), KIND_PROMPT)[0],
             answer=t.answer,
             n_tool_calls=t.n_tool_calls,
             n_files_edited=len(t.edited),
@@ -273,14 +293,14 @@ def normalize(
         source=source,
         session_id=session_id,
         agent=src.agent,
-        parent_session_id=raw.parent_session_id,
-        agent_name=raw.agent_name,
+        parent_session_id=_redacted(raw.parent_session_id),
+        agent_name=_redacted(raw.agent_name),
         project_id=checkout.project_id,
         project_name=checkout.project_name,
-        cwd=raw.cwd,
-        branch=raw.branch,
-        title=redact(raw.title) if raw.title is not None else None,
-        model=raw.model,
+        cwd=_redacted(raw.cwd),
+        branch=_redacted(raw.branch),
+        title=_redacted(raw.title),
+        model=_redacted(raw.model),
         started_at=started_at,
         last_event_at=last_event_at,
         n_records=raw.n_records,
@@ -312,7 +332,11 @@ def is_cocomem_call(call: RawBlock) -> bool:
 
 def command_program(command: str) -> str:
     """The program a shell command runs: its first word, after any leading ``cd <dir> &&``
-    and ``NAME=value`` assignments. A path gives its last component."""
+    and ``NAME=value`` assignments. A path gives its last component.
+
+    The caller passes the redacted command, so the program cannot hold a secret. A command
+    that is only assignments has no program.
+    """
     rest = command.lstrip(" \t\n(")  # also the opening of a subshell
     while True:
         match = _CD_PREFIX_RE.match(rest) or _ENV_PREFIX_RE.match(rest)
@@ -323,6 +347,8 @@ def command_program(command: str) -> str:
     if word is None:
         return ""
     program = next(group for group in word.groups() if group is not None)
+    if _ASSIGNMENT_RE.match(program):
+        return ""  # an assignment in a form the prefix rule does not know
     return program.rstrip("/").rsplit("/", 1)[-1]
 
 
@@ -345,10 +371,18 @@ def _absolute_path(path: str, cwd: str | None) -> str:
     return os.path.normpath(os.path.join(cwd, path))
 
 
-def _stored_text(text: str, kind: str) -> tuple[str, bool]:
-    """The text as it is stored, and whether the cap cut it: redacted first, then capped."""
+def _redacted(value: str | None) -> str | None:
+    return None if value is None else redact(value)
+
+
+def _timestamp(value: str | None) -> str | None:
+    """The time of a record when it has the form of a time, else None."""
+    return value if value is not None and _TIMESTAMP_RE.fullmatch(value) else None
+
+
+def _capped(text: str, kind: str) -> tuple[str, bool]:
+    """A redacted text cut to the cap of its kind, and whether the cap cut it."""
     cap = TOOL_TEXT_CAP if kind in (KIND_TOOL_CALL, KIND_TOOL_RESULT) else TEXT_CAP
-    text = redact(text)
     if len(text) > cap:
         return text[:cap], True
     return text, False

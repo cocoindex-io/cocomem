@@ -38,16 +38,19 @@ Request = Handshake | Status | WaitReady | Heartbeat | Stop
 
 # --- responses ---------------------------------------------------------------------------
 
-PHASE_STARTING = "starting"
-PHASE_SCANNING = "scanning"
+PHASE_STARTING = "starting"  # the store is checked or rebuilt, and the pipeline is created
+PHASE_SCANNING = "scanning"  # the first scan after the start
 PHASE_LIVE = "live"
+# The live update stopped with an error. The daemon stays up and indexes nothing more; the
+# reason is the first entry of ``StatusOk.errors``.
+PHASE_FAILED = "failed"
 
 
 class HandshakeOk(msgspec.Struct, tag=True):
     version: str
     pid: int
     instance_id: str
-    store_id: str
+    store_id: str  # empty while the daemon still checks or rebuilds the store
     settings_mtime_us: int | None
     supervised: bool = False
     warnings: list[str] = []
@@ -65,7 +68,7 @@ class StatusOk(msgspec.Struct, tag=True):
     instance_id: str
     store_id: str
     sources: list[SourceStatus] = []
-    counts: dict[str, int] = {}
+    counts: dict[str, int] = {}  # rows in each table; only in the answer to ``Status``
     errors: list[str] = []  # recent component failures: "<path>: <message>"
     stats: dict[str, Any] = {}
 

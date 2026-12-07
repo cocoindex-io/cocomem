@@ -68,6 +68,7 @@ src/cocomem/
   redact.py            secret patterns
   identity.py          working directory -> project, with identity.db
   schema.py            DDL, table and column descriptions, schema version, rebuild
+  ingest.py            one file -> rows, the exclusion test, the ingest fingerprint
   pipeline.py          the CocoIndex app
   store.py             read side: open read-only, search, read, sessions, query, brief
   render.py            text output
@@ -257,7 +258,9 @@ The connector makes it an external-content FTS5 table over `events`, kept in syn
 4. Create the CocoIndex environment and write `cocoindex.db/store_id`.
 5. Remove the marker.
 
-If the daemon dies part way, the marker is still there and the next start does the rebuild again. If `store.db` cannot be opened at all (`PRAGMA quick_check` fails, or the file is not a database), the daemon deletes it with its `-wal` and `-shm` files as step 3.
+If the daemon dies part way, the marker is still there and the next start does the rebuild again.
+
+**A store that cannot be read.** A normal start reads one row of `meta` and nothing more; it does not scan the file. If SQLite says the file is not a database or is malformed, the daemon deletes it with its `-wal` and `-shm` files and rebuilds. If the read fails with another SQL error, the daemon runs `PRAGMA quick_check` and deletes the file only when that fails. If the file is locked or cannot be opened, the start fails with that error; the file is not deleted.
 
 `cocomem reindex` takes the client lock, writes the `rebuild` marker, stops the daemon instance it reached, then starts a daemon or waits for the supervisor. The marker is written before the stop, so a daemon that a supervisor starts at once still sees it. The command returns when a daemon answers with a `store_id` that differs from the one before.
 
@@ -452,11 +455,13 @@ async def process_session(file: localfs.File, src: SourceSpec, exclude: ExcludeS
   - In `watch`, it passes the inner feed a subscriber of its own. An update or a delete of a file changes that session's set. Then it calls `update(session_id, preferred file)` on the real subscriber, or `delete(session_id)` when the set is empty, and returns the handle that call returns: `localfs` awaits `handle.ready()` on it. `update_all` and `mark_ready` pass through; a full scan builds the sets again.
   - So when Codex compresses or archives a session, the same component runs again with the other file and declares the same rows. No row is deleted and no row changes owner. Tested on CocoIndex 1.3.1 in catch-up and live mode: add, remove and move of each form, in each order.
   - This does not rely on CocoIndex's ownership transfer between two components. A test showed that it is not enough here: if the file that declared last is removed, its rows go, and the remaining file's component does not run again.
-- **Changes to parsing code run every file again.** CocoIndex's logic fingerprint covers the source of a `@coco.fn` function, not the plain functions it calls. The adapters, the normalizer and the redactor are plain functions. So `pipeline.py` computes `INGEST_FINGERPRINT` at import: a SHA-256 over the source text of `model.py`, `normalize.py`, `redact.py` and every module in `adapters/`. It is passed to every session component as an argument, so any change to those files is a memo miss for every session. This matters most for redaction: a fixed pattern must reach text that is already indexed.
+- **Changes to parsing code run every file again.** CocoIndex's logic fingerprint covers the source of a `@coco.fn` function, not the plain functions it calls. The code that decides a session's rows is plain functions. So `ingest.fingerprint()` is a SHA-256 over the source text of `model.py`, `normalize.py`, `redact.py`, `identity.py`, `ingest.py` and every module in `adapters/`, found by listing the package and not from a hand-kept list. It is passed to every session component as an argument, so any change to those files is a memo miss for every session. This matters most for redaction: a fixed pattern must reach text that is already indexed. `ingest.py` holds the one function that turns a file into rows (`session_rows`) and the exclusion test; the pipeline and `doctor --file` both call it.
 - **A file with no conversation is not indexed.** If normalization gives no event, the component declares nothing. Reduce stores the Codex sessions it runs in the Claude Code folder with record types of its own (`reduce-*`); those files give no event and are skipped.
-- **Parsing runs off the event loop.** Parsing and normalizing a large session is pure CPU and can take a second. It runs in a thread pool of its own with 4 threads, so the daemon's event loop keeps answering clients, and the default executor stays free for request handlers. Rows are declared back on the loop. Measured on the real history: before this, a `Status` request during the first scan took up to 18 s; after, at most 0.6 s.
+- **Parsing runs off the event loop.** Parsing and normalizing a large session is pure CPU and can take a second. It runs in a thread pool with 4 threads that the `Pipeline` owns, so the daemon's event loop keeps answering clients, and the default executor stays free for request handlers. Rows are declared back on the loop. Measured on the real history: before this, a `Status` request during the first scan took up to 18 s; after, at most 0.6 s.
 - **At most 8 sessions are processed at once** (`max_inflight_components=8`). Each holds its whole file in memory, and the largest file here is 52 MB.
-- **The writer uses `synchronous=NORMAL`.** With WAL this cannot corrupt the database. A power loss can drop the last commits, and the next scan writes them again.
+- **The writer keeps SQLite's default `synchronous=FULL`.** With `NORMAL`, a power loss could drop commits that CocoIndex's own state already counts as applied, and nothing would write them again.
+- **A live update that stops is a failed pipeline.** If the update task ends with an exception, the phase becomes `failed`, with the message. The daemon stays up and reports it; `status`, `doctor`, `init` and every read command show it. A supervisor must not restart in a loop on a failure that will repeat.
+- **The installed CocoIndex is checked at start.** The pipeline needs `declare_fts_index` on the SQLite table target and the `debounce` option of `walk_dir`. If either is missing, the start fails with a message that names it and the installed version.
 - **Cost.** A session whose file did not change is a memo hit and declares nothing. A file that grew runs again and declares all of its rows; unchanged rows cost about 16 µs each. Measured cost of one append: 0.08 s for a median session, 0.3 s for the largest.
 - **`SourceSpec` and `ExcludeSpec` are frozen dataclasses** and are arguments, so a change to either runs the affected components again. `SourceSpec` is `(name, agent, root)`.
 - **A source is one root folder of one agent.** For Claude Code it is a profile's `projects` folder. For Codex it is the Codex home, and the adapter's path matcher admits only `sessions/` and `archived_sessions/` under it. So a session that Codex compresses or archives stays inside one source.
@@ -472,7 +477,7 @@ async def process_session(file: localfs.File, src: SourceSpec, exclude: ExcludeS
 
 The daemon follows cocoindex-code's design and the lessons in "Building an invisible daemon". There is no `daemon start` that a user must run.
 
-**Transport.** `multiprocessing.connection` over a Unix socket at `$COCOMEM_DIR/daemon.sock`. If that path is longer than the platform's socket path limit, the socket is at `$TMPDIR/cocomem-<uid>/<hash of COCOMEM_DIR>.sock`. That directory is created with mode `0700`; if it exists and is not owned by the current user, the daemon and the client refuse to use it. Messages are `msgspec` msgpack tagged unions. Every field added after the first release has a default.
+**Transport.** `multiprocessing.connection` over a Unix socket at `$COCOMEM_DIR/daemon.sock`. If that path is longer than the platform's socket path limit, the socket is at `/tmp/cocomem-<uid>/<hash of COCOMEM_DIR>.sock`. The directory is fixed, not taken from `TMPDIR`, because a daemon and a client can have different `TMPDIR` values. It is created with mode `0700`; if it is a symlink or is not owned by the current user, the daemon and the client refuse to use it. `COCOMEM_DIR` is made absolute when it is read.
 
 **One request for each connection:** connect, handshake, one request, one or more responses, close. No connection is kept open between requests.
 
@@ -486,7 +491,7 @@ The daemon follows cocoindex-code's design and the lessons in "Building an invis
 | `Heartbeat()` | `Ok` | MCP server keep-alive |
 | `Stop(instance_id)` | `Ok`, or `WrongInstance` when the id is not this daemon's | `daemon stop`, restarts |
 
-`phase` is `starting`, `scanning` (first scan after start) or `live`.
+`phase` is `starting`, `scanning` (first scan after start), `live`, or `failed` (the live update stopped with an error; the message is first in `errors`).
 
 `instance_id` is a random id that the daemon creates at start. It is also the content of `daemon.pid`, as `<pid> <instance_id>`. It lets a client tell the daemon it reached before from a replacement.
 
@@ -501,7 +506,7 @@ The daemon follows cocoindex-code's design and the lessons in "Building an invis
 3. If supervised, never start a daemon. Poll for the socket for at most 30 s, then raise with a message that names the service.
 4. **Version mismatch.** On first contact in this client process: restart the daemon (below). After this process has already reached a matching daemon: raise `DaemonVersionError`, because the binary was replaced during the session.
 5. **Settings changed.** The daemon reads `settings.yml` once at start and reports the file's mtime in every handshake. If the mtime on disk differs, the client restarts the daemon. This replaces the proposal's "reload settings in place": a restart is under a second with no model loaded, and it reuses a mechanism that is already tested in cocoindex-code.
-6. **Vanished daemon.** On a graceful exit the daemon writes `last_exit` with its `instance_id`. If the daemon this client reached before is gone and the marker has its id, restart silently. If there is no matching marker, it crashed: restart with a warning that names `daemon.log`. After 3 crashes in a row in one client process, raise.
+6. **Vanished daemon.** On a graceful exit the daemon appends its `instance_id` to `last_exit`, which keeps the last 20. If the daemon this client reached before is gone and its id is in the file, restart silently. If it is not, it crashed: restart with a warning that names `daemon.log`. After 3 crashes in a row in one client process, raise.
 
 **Restart by a client** is one sequence under an exclusive `flock` on `client.lock`, so two clients do not restart the daemon twice:
 
@@ -515,14 +520,14 @@ The daemon follows cocoindex-code's design and the lessons in "Building an invis
 
 1. Set `umask(0o077)`. Take the lock. Write `daemon.pid`.
 2. Load settings. Record the settings mtime.
-3. Open `store.db` in WAL mode. Check `schema_version`, `store_id`, and the `rebuild` marker; rebuild if needed (section 3).
-4. Bind the socket and start the accept thread. From here `Status` answers with phase `starting`.
+3. Bind the socket and start the accept thread. From here `Status` answers with phase `starting`.
+4. Off the event loop: check `schema_version`, `store_id`, and the `rebuild` marker; rebuild if needed (section 3).
 5. Build the CocoIndex environment and app. Start `app.update(live=True)`. Phase is `scanning`.
 6. When the first scan is done, phase is `live`.
 
-The socket is bound before the scan, so a client never waits for the scan to learn that the daemon is alive.
+The socket is bound before the store check and the scan, so a client never waits for either to learn that the daemon is alive. A slow rebuild is therefore never taken for a crash. While the phase is `starting`, the handshake's `store_id` is empty. A `WaitReady` reply carries no row counts; only `Status` computes them.
 
-**Concurrency.** One asyncio loop on the main thread, so `loop.add_signal_handler` works. A separate thread accepts connections and hands each to the loop with `call_soon_threadsafe`. Flags that threads read are `threading.Event`, never `asyncio.Event`.
+**Concurrency.** One asyncio loop on the main thread, so `loop.add_signal_handler` works. A separate thread accepts connections and hands each to the loop with `call_soon_threadsafe`. Flags that threads read are `threading.Event`, never `asyncio.Event`. At most 64 connections are handled at once, and a new connection has 5 s to send its handshake. An `accept` that fails for lack of file descriptors or memory is retried after a short pause; it does not end the daemon.
 
 **Stopping.** `Stop`, SIGTERM, SIGINT and the idle stop all take the same path, in this order:
 
@@ -551,6 +556,8 @@ Catch-up after an idle stop is cheap: a run over 1,098 unchanged files took 0.4 
 
 **Run at login.** `cocomem daemon install` stops a running daemon, sets `daemon.supervised: true`, and writes and loads a launchd agent (`~/Library/LaunchAgents/io.cocoindex.cocomem.plist`) or a systemd user unit (`~/.config/systemd/user/cocomem.service`) that runs `cocomem run-daemon` and restarts it on exit. `cocomem daemon uninstall` unloads and removes the unit and clears the setting. When a supervised daemon must restart (version or settings change), the client stops it and waits for the supervisor.
 
+The systemd unit restarts the daemon 5 s after an exit and stops trying after 10 failures in 5 minutes. On macOS, a reinstall waits until the old service is gone before it loads the new one, and a failed load leaves the earlier plist in place.
+
 `cocomem daemon stop` on a supervised daemon does not stop it, because the service would start it again. It prints that the daemon runs as a login service, and names `cocomem daemon restart` and `cocomem daemon uninstall`. `cocomem daemon restart` works in both modes.
 
 **Logging.** `daemon.log`, appended, rotated at start when larger than 5 MB (one old file kept).
@@ -567,7 +574,7 @@ Catch-up after an idle stop is cheap: a run over 1,098 unchanged files took 0.4 
 - Counts shown from `sessions` may be behind the events by one update.
 - `read --raw` does not use the store's row contents, only the session's `raw_path`: it reads the requested line numbers from the file.
 
-**Before a read command runs**, the CLI calls `client.ensure_ready(timeout_s=10)`: connect (which starts the daemon if needed) and send `WaitReady`. Then it queries the store.
+**Before a read command runs**, the CLI calls `client.ensure_ready(timeout_s=10)`: connect (which starts the daemon if needed) and send `WaitReady`. Then it queries the store. A session-start hook (`brief --hook`) waits at most 3 s for this, then reads the store as it is: an agent gives a hook only a few seconds.
 
 - If the daemon is still scanning after the timeout, the command runs and prints one line that says the index is still being built.
 - If the daemon cannot be reached or started, the command still runs against the store as it is, and prints a warning. A read never fails because of the daemon.
@@ -687,7 +694,7 @@ sources:
     agent: codex
     root: ~/.codex
 exclude:
-  paths: []        # globs on a session's working directory
+  paths: []        # globs on a session's working directory; absolute, `~` is expanded when added
   projects: []     # project ids
   sessions: []     # session ids
 daemon:
@@ -696,15 +703,16 @@ daemon:
   supervised: false   # set by `cocomem daemon install`
 ```
 
-Loading the settings fails with a clear message if one source root is the same as, or inside, another.
+Loading the settings fails with a clear message, which names the key, when: one source root is the same as, or inside, another (by real path); two sources have one name; an agent has no adapter; a value has the wrong type; or `version` is newer than this cocomem knows. Keys that cocomem does not know are kept when it saves the file, at every level.
 
 `sources list|add|remove|enable|disable` and `exclude add|remove|list` edit this file. The next command restarts the daemon, through the mtime check.
 
 **install.**
 
-- `cocomem install claude-code [--profile DIR]...` writes `skills/cocomem/SKILL.md` under each chosen profile directory, and adds two hooks to that profile's `settings.json`: `SessionStart` runs `cocomem brief --hook`, and `PostCompact` runs `cocomem hook post-compact`, which prints one line that says the earlier turns of this session can be read with `cocomem read`. It keeps the hooks that are already there, writes a `.bak` copy first, and is safe to run twice.
+- `cocomem install claude-code [--profile DIR]...` writes `skills/cocomem/SKILL.md` under each chosen profile directory, and adds two hooks to that profile's `settings.json`: `SessionStart` runs `cocomem brief --hook`, and `PostCompact` runs `cocomem hook post-compact`, which prints one line that says the earlier turns of this session can be read with `cocomem read`. It parses `settings.json` first and writes nothing if the file is not valid JSON. It keeps the hooks that are already there, and is safe to run twice. It records what it created (the file, the `hooks` key, each event list) in `skills/cocomem/install.json`.
 - `cocomem install codex` adds an `mcp_servers.cocomem` entry to `~/.codex/config.toml`, and a short section to `~/.codex/AGENTS.md` between marker comments.
-- `cocomem uninstall <agent>` removes exactly what `install` added.
+- `cocomem uninstall <agent>` removes exactly what `install` added: its own hooks and blocks, and a file, key or list only if install created it and it is empty again. It never deletes a file that was there before.
+- Every write to an agent's configuration file goes to a temporary file that then replaces the original. For Codex, the result must parse as TOML before it replaces `config.toml`.
 - Hook commands exit with status 0 and print nothing when cocomem is not set up or fails, so a broken install never blocks an agent session.
 
 The exact hook configuration format must be checked against the current Claude Code documentation when this is implemented.
@@ -719,9 +727,10 @@ The exact hook configuration format must be checked against the current Claude C
 | First start | `init` writes settings and starts the daemon. The daemon creates both stores and scans. During the scan, `sessions`, `read` and `query` work on what is indexed so far; `search` says the index is being built, because the full-text index is created when the scan is done |
 | Steady state | Daemon is `live`. Readers query `store.db` directly |
 | Settings change | mtime differs at the next handshake; the client restarts the daemon; the new daemon applies the change through normal CocoIndex reconciliation |
-| Upgrade | Version differs at the first handshake; the client restarts the daemon. A new `schema_version` causes a rebuild. A changed adapter, normalizer or redactor changes `INGEST_FINGERPRINT`, so every session file runs again |
+| Upgrade | Version differs at the first handshake; the client restarts the daemon. A new `schema_version` causes a rebuild. A changed adapter, normalizer or redactor changes the ingest fingerprint, so every session file runs again |
 | Clean restart | Catch-up scan; unchanged files are memo hits |
-| Crash | No `last_exit` marker; the next client restarts the daemon with a warning. Both stores are transactional |
+| Crash | The instance is not in `last_exit`; the next client restarts the daemon with a warning. Both stores are transactional |
+| The live update stops with an error | Phase `failed`; the daemon stays up; every command reports it |
 | A store is deleted or does not match | `store_id` check at start; rebuild. Readers report that the index is being rebuilt |
 | Source folder missing | That source's component fails; its rows stay; `status` shows it |
 | Same session in two sources | Indexed as two sessions; `doctor` reports it |
@@ -740,7 +749,9 @@ Measured on the development machine's history: 1,313 indexed sessions of Claude 
 | `cocomem search`, wall time | under 0.4 s | 0.18 to 0.37 s for ordinary terms; 1.6 s for a term with over 100,000 matches. Process start alone is 0.17 s |
 | `Status` answer during the first scan | under 1 s | 0.6 s at worst |
 
-Where the 70 s of a full build go:
+These numbers are from before the design review's fixes. Two of those fixes can change the build time: SQLite is back on `synchronous=FULL`, and more columns are redacted. The one full build run since then took 140 s, on a machine whose load average was 39 at the time, so it says little. The build must be measured again on a quiet machine.
+
+Where the 70 s of a full build went:
 
 - Reading, parsing and normalizing every file is 23 s of CPU in one thread (JSON parsing 12 s, redaction 7 s). The GIL keeps this from spreading over cores.
 - The full-text triggers cost about 19 s. With FTS5 `automerge` set to 0 during the build and one `optimize` after it, they cost about 10 s.
@@ -766,7 +777,7 @@ Row dataclasses for the six tables, `RawSession`, `RawRecord`, `RawBlock`. In `s
 ### Step 3: Adapters and normalization
 **Files:** `src/cocomem/adapters/*.py`, `src/cocomem/normalize.py`, `src/cocomem/redact.py`
 
-The two adapters and the shared normalizer of section 4. Pure functions; no CocoIndex import. Their source is covered by `INGEST_FINGERPRINT` (section 6). Produces `normalize(raw, project, src) -> SessionRows`.
+The two adapters and the shared normalizer of section 4. Pure functions; no CocoIndex import. Their source is covered by the ingest fingerprint (section 6). Produces `normalize(raw, project, src) -> SessionRows`.
 
 ### Step 4: Project identity
 **File:** `src/cocomem/identity.py`

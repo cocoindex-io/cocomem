@@ -11,7 +11,6 @@ import hashlib
 import os
 import stat
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +20,11 @@ FILE_MODE = 0o600
 
 # sun_path is 104 bytes on macOS and 108 on Linux, including the trailing NUL.
 _MAX_SOCKET_PATH = 100 if sys.platform == "darwin" else 104
+
+# Where the socket goes when its normal path is too long. Not ``tempfile.gettempdir()``:
+# that follows ``$TMPDIR``, which a sandbox or a login service sets differently, and the
+# daemon and its clients must compute the same path.
+_RUNTIME_BASE = Path("/tmp")
 
 
 class PermissionsError(RuntimeError):
@@ -86,19 +90,27 @@ class Paths:
 
     @property
     def runtime_dir(self) -> Path:
-        """A private directory for a socket whose normal path is too long."""
-        return Path(tempfile.gettempdir()) / f"cocomem-{os.getuid()}"
+        """A private directory for a socket whose normal path is too long.
+
+        The same for every process of this user, whatever its environment.
+        """
+        return _RUNTIME_BASE / f"cocomem-{os.getuid()}"
 
     def ensure(self) -> None:
         """Create the state directory with safe permissions, or check an existing one."""
         _ensure_private_dir(self.home)
         if self.daemon_socket.parent != self.home:
-            _ensure_private_dir(self.runtime_dir)
+            _ensure_runtime_dir(self.runtime_dir)
 
 
 def get_paths() -> Paths:
+    """The state directory of this process. Always an absolute path.
+
+    The daemon runs with another working directory than the client that starts it, so a
+    relative ``COCOMEM_DIR`` is resolved here, once, against the caller's directory.
+    """
     raw = os.environ.get(ENV_DIR)
-    home = Path(raw).expanduser() if raw else Path.home() / ".cocomem"
+    home = Path(raw).expanduser().absolute() if raw else Path.home() / ".cocomem"
     return Paths(home=home)
 
 
@@ -109,6 +121,25 @@ def _ensure_private_dir(path: Path) -> None:
         raise PermissionsError(f"{path} is owned by another user; refusing to use it")
     if stat.S_IMODE(st.st_mode) & 0o077:
         path.chmod(DIR_MODE)
+
+
+def _ensure_runtime_dir(path: Path) -> None:
+    """Create or check the socket directory, which is in a place that other users can write.
+
+    Another user may have put something at this path first. A symbolic link there is
+    refused, also one to a directory of this user: the check must be of the entry itself.
+    """
+    try:
+        os.mkdir(path, DIR_MODE)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):  # lstat: true for a symbolic link too
+        raise PermissionsError(f"{path} is not a directory; refusing to use it")
+    if st.st_uid != os.getuid():
+        raise PermissionsError(f"{path} is owned by another user; refusing to use it")
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        os.chmod(path, DIR_MODE)
 
 
 def write_private(path: Path, text: str) -> None:

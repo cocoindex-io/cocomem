@@ -4,16 +4,18 @@ It holds ``daemon.lock`` for its whole life, answers clients on a Unix socket, a
 pipeline. One connection carries a handshake, one request and its response.
 
 The asyncio loop runs on the main thread, so signal handlers can be registered on it. A
-separate thread accepts connections and hands each to the loop.
+separate thread accepts connections and hands each to the loop. The socket answers before
+the store is checked: a check or a rebuild that takes long is a daemon that says
+``starting``, not one that a client takes for dead.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import faulthandler
 import fcntl
-import importlib
 import logging
 import os
 import secrets
@@ -28,13 +30,13 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 from urllib.parse import quote
 
 import msgspec
 
 from cocomem import __version__, schema
-from cocomem.daemon import protocol
+from cocomem.daemon import files, protocol
 from cocomem.paths import FILE_MODE, Paths, get_paths, secure_file, write_private
 from cocomem.settings import (
     NotSetUpError,
@@ -48,11 +50,6 @@ from cocomem.settings import (
 
 log = logging.getLogger("cocomem.daemon")
 
-# Set only by tests: "<module>:<factory>" replaces the pipeline, and a version string
-# replaces the version this daemon reports.
-ENV_TEST_PIPELINE = "COCOMEM_TEST_PIPELINE"
-ENV_TEST_VERSION = "COCOMEM_TEST_VERSION"
-
 LOG_ROTATE_BYTES = 5 * 1024 * 1024
 DEFAULT_IDLE_TIMEOUT_MINUTES = 180.0
 
@@ -60,7 +57,17 @@ DEFAULT_IDLE_TIMEOUT_MINUTES = 180.0
 # is not another daemon, so try a few times before giving up. Kept short: a daemon that
 # waits here would take over when the running one is stopped.
 _LOCK_RETRY_S = 0.05
-_CLIENT_TIMEOUT_S = 30.0  # for a client to send its handshake, and then its request
+_HANDSHAKE_TIMEOUT_S = 5.0  # for a new connection to send its handshake
+_REQUEST_TIMEOUT_S = 30.0  # for a client to send its request after the handshake
+# Connections handled at once. More wait in the listen queue, where they cost no file
+# descriptor, until one that is being handled ends.
+_MAX_HANDLERS = 64
+# accept() fails with these when the process or the system is short of a resource, or when
+# the peer has gone. None of them says that the listening socket is broken.
+_TRANSIENT_ACCEPT_ERRORS = frozenset(
+    {errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM, errno.ECONNABORTED}
+)
+_ACCEPT_BACKOFF_S = 0.05
 _MAX_WAIT_READY_S = 3600.0
 _MAX_FRAME_BYTES = 1 << 20
 _PIPELINE_STOP_S = 2.5
@@ -87,6 +94,10 @@ class PipelineLike(Protocol):
 
     async def stop(self) -> None: ...
 
+    def failure(self) -> str | None:
+        """Why the live update stopped, when ``phase`` is ``failed``."""
+        ...
+
     def recent_errors(self) -> list[str]: ...
 
     def source_errors(self) -> dict[str, str]: ...
@@ -103,19 +114,6 @@ def default_pipeline_factory(paths: Paths, settings: Settings) -> PipelineLike:
 
     pipeline: PipelineLike = Pipeline(paths, settings)
     return pipeline
-
-
-def _configured_pipeline_factory(paths: Paths, settings: Settings) -> PipelineLike:
-    spec = os.environ.get(ENV_TEST_PIPELINE)
-    if not spec:
-        return default_pipeline_factory(paths, settings)
-    module_name, _, attr = spec.partition(":")
-    factory: PipelineFactory = getattr(importlib.import_module(module_name), attr)
-    return factory(paths, settings)
-
-
-def daemon_version() -> str:
-    return os.environ.get(ENV_TEST_VERSION) or __version__
 
 
 def run_daemon(paths: Paths | None = None, pipeline_factory: PipelineFactory | None = None) -> None:
@@ -139,8 +137,7 @@ def run_daemon(paths: Paths | None = None, pipeline_factory: PipelineFactory | N
         instance_id = secrets.token_hex(8)
         write_private(paths.daemon_pid, _pid_text(instance_id))
         _set_up_logging(paths, redirect_output=on_main_thread)
-        factory = pipeline_factory or _configured_pipeline_factory
-        code = _Daemon(paths, factory, instance_id).run()
+        code = _Daemon(paths, pipeline_factory or default_pipeline_factory, instance_id).run()
     except Exception:
         log.exception("the daemon failed")
     finally:
@@ -260,18 +257,21 @@ def _read_counts(store_db: Path) -> dict[str, int]:
     return counts
 
 
-def _read_store_id(store_db: Path) -> str:
-    try:
-        conn = sqlite3.connect(f"file:{quote(str(store_db))}?mode=ro", uri=True, timeout=1.0)
-    except sqlite3.Error:
-        return ""
-    try:
-        row = conn.execute("SELECT value FROM meta WHERE key = 'store_id'").fetchone()
-        return str(row[0]) if row else ""
-    except sqlite3.Error:
-        return ""
-    finally:
-        conn.close()
+class _DiskFacts(NamedTuple):
+    """The parts of a status answer that are read from disk, so off the loop."""
+
+    counts: dict[str, int]
+    source_errors: dict[str, str]
+
+
+def _read_disk_facts(
+    store_db: Path, pipeline: PipelineLike | None, with_counts: bool
+) -> _DiskFacts:
+    return _DiskFacts(
+        counts=_read_counts(store_db) if with_counts else {},
+        # The pipeline looks at each source root to tell whether it is still there.
+        source_errors=pipeline.source_errors() if pipeline is not None else {},
+    )
 
 
 class _Daemon:
@@ -280,7 +280,7 @@ class _Daemon:
         self._pipeline_factory = pipeline_factory
         self._instance_id = instance_id
         self._pid_text = _pid_text(instance_id)
-        self._version = daemon_version()
+        self._version = __version__
         self._warnings: list[str] = []
 
         self._settings: Settings | None = None
@@ -288,8 +288,7 @@ class _Daemon:
         self._settings_mtime_us: int | None = None
         self._supervised = False
         self._idle_timeout_s = DEFAULT_IDLE_TIMEOUT_MINUTES * 60
-        self._store_state: schema.StoreState | None = None
-        self._store_id = ""
+        self._store_id = ""  # empty until the store is checked
 
         self._pipeline: PipelineLike | None = None
         self._pipeline_started = False
@@ -301,6 +300,9 @@ class _Daemon:
         self._accept_thread: threading.Thread | None = None
         # Read by the accept thread, so it is a threading.Event.
         self._closing = threading.Event()
+        # One slot for each connection that is being handled. The accept thread takes a
+        # slot before it accepts; the loop gives it back when the handler ends.
+        self._slots = threading.Semaphore(_MAX_HANDLERS)
 
         # The rest is touched only on the loop.
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -341,9 +343,8 @@ class _Daemon:
                 loop.add_signal_handler(sig, self._request_stop, f"signal {sig.name}")
         try:
             self._load_settings()
-            self._check_store()
             self._listen()
-            self._background.append(loop.create_task(self._start_pipeline()))
+            self._background.append(loop.create_task(self._start_indexing()))
             self._background.append(loop.create_task(self._idle_loop()))
             await self._stop.wait()
         except Exception:
@@ -382,17 +383,15 @@ class _Daemon:
             self._idle_timeout_s,
         )
 
-    def _check_store(self) -> None:
-        if self._settings is None:
-            self._store_id = _read_store_id(self._paths.store_db)
-            return
-        self._store_state = schema.ensure_store(self._paths)
-        self._store_id = self._store_state.store_id
-        if self._store_state.rebuilt:
+    def _check_store(self) -> schema.StoreState:
+        """Make the store ready, with a rebuild when needed. Runs in a worker thread."""
+        state = schema.ensure_store(self._paths)
+        if state.rebuilt:
             reason = ""
             with contextlib.suppress(OSError):
                 reason = self._paths.rebuild_marker.read_text(encoding="utf-8").strip()
             log.info("the index is rebuilt from the session files: %s", reason or "no reason given")
+        return state
 
     def _listen(self) -> None:
         path = str(self._paths.daemon_socket)
@@ -417,29 +416,48 @@ class _Daemon:
         self._accept_thread.start()
         log.info("listening on %s", path)
 
-    async def _start_pipeline(self) -> None:
+    async def _start_indexing(self) -> None:
+        """Check the store, then run the pipeline. The socket answers all the while."""
+        loop = asyncio.get_running_loop()
         try:
-            if self._settings is None or self._store_state is None:
+            if self._settings is None:
+                self._store_id = await loop.run_in_executor(
+                    None, files.read_store_id, self._paths.store_db
+                )
                 self._live.set()
                 return
-            loop = asyncio.get_running_loop()
-            self._pipeline = await loop.run_in_executor(
+            # Off the loop: a rebuild of a large store takes seconds, and clients that ask
+            # in that time must get an answer, or they take this daemon for a dead one.
+            store_state = await loop.run_in_executor(None, self._check_store)
+            self._store_id = store_state.store_id
+            pipeline = await loop.run_in_executor(
                 None, self._pipeline_factory, self._paths, self._settings
             )
-            await self._pipeline.start()
-            schema.finish_store(self._paths, self._store_state)
+            self._pipeline = pipeline
+            await pipeline.start()
+            schema.finish_store(self._paths, store_state)
             self._pipeline_started = True
             log.info("the first scan started")
-            while not await self._pipeline.wait_ready(_MAX_WAIT_READY_S):
-                pass
+            while not await pipeline.wait_ready(_MAX_WAIT_READY_S):
+                if pipeline.phase == protocol.PHASE_FAILED:
+                    break  # it will never be ready, and says so at once
             # The idle clock starts when the scan ends, not when the last client left.
             self._touch()
+            # Also after a failure: there is nothing more for a client to wait for.
             self._live.set()
-            log.info("the first scan is done; the index is live")
+            if pipeline.phase == protocol.PHASE_FAILED:
+                # The daemon stays up. If it exited, a supervisor would start it again,
+                # for ever when the failure is one that comes back.
+                log.error(
+                    "the live update failed, so nothing more is indexed: %s",
+                    pipeline.failure() or "no reason given",
+                )
+            else:
+                log.info("the first scan is done; the index is live")
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.exception("the pipeline could not start")
+            log.exception("the store or the pipeline could not start")
             self._exit_code = 1
             self._stop.set()
 
@@ -466,7 +484,7 @@ class _Daemon:
             return
         self._exit_marked = True
         try:
-            write_private(self._paths.last_exit, self._instance_id + "\n")
+            files.record_exit(self._paths, self._instance_id)
         except OSError:
             log.exception("could not write %s", self._paths.last_exit)
 
@@ -483,6 +501,7 @@ class _Daemon:
         # accepting, join the accept thread, cancel everything on the loop, stop the
         # pipeline, then remove the socket and, last, the pid file.
         self._closing.set()
+        self._slots.release()  # wakes the accept thread when it waits for a slot
         if self._listener is not None:
             os.write(self._wake_w, b"x")
             # shutdown() wakes a blocked accept on Linux; macOS refuses it on a listener.
@@ -531,17 +550,36 @@ class _Daemon:
         listener, loop = self._listener, self._loop
         assert listener is not None and loop is not None
         selector = selectors.DefaultSelector()
+        failing = False  # in a run of failed accepts, which is logged once
         try:
             selector.register(listener, selectors.EVENT_READ)
             selector.register(self._wake_r, selectors.EVENT_READ)
-            while not self._closing.is_set():
+            while True:
+                self._slots.acquire()  # given back by _handler_done, or below
+                if self._closing.is_set():
+                    break
                 selector.select()
                 if self._closing.is_set():
                     break
                 try:
                     conn, _addr = listener.accept()
                 except (BlockingIOError, InterruptedError):
+                    self._slots.release()
                     continue
+                except OSError as e:
+                    if e.errno not in _TRANSIENT_ACCEPT_ERRORS:
+                        raise
+                    self._slots.release()
+                    if not failing:
+                        failing = True
+                        log.warning("cannot accept connections for now (%s); trying again", e)
+                    # A connection that could not be taken stays in the listen queue. Wait
+                    # a moment, so that this thread does not spin while the shortage lasts.
+                    self._closing.wait(_ACCEPT_BACKOFF_S)
+                    continue
+                if failing:
+                    failing = False
+                    log.info("accepting connections again")
                 try:
                     loop.call_soon_threadsafe(self._spawn_handler, conn)
                 except RuntimeError:  # the loop is closed
@@ -563,6 +601,7 @@ class _Daemon:
     def _spawn_handler(self, conn: socket.socket) -> None:
         if self._closing.is_set() or self._loop is None:
             conn.close()
+            self._slots.release()
             return
         self._touch()
         task = self._loop.create_task(self._handle(conn))
@@ -571,13 +610,14 @@ class _Daemon:
 
     def _handler_done(self, task: asyncio.Task[None]) -> None:
         self._handlers.discard(task)
+        self._slots.release()
         self._touch()
 
     async def _handle(self, conn: socket.socket) -> None:
         writer: asyncio.StreamWriter | None = None
         try:
             reader, writer = await asyncio.open_unix_connection(sock=conn)
-            hello = await self._read_request(reader)
+            hello = await self._read_request(reader, _HANDSHAKE_TIMEOUT_S)
             if not isinstance(hello, protocol.Handshake):
                 await self._send(writer, protocol.Error("the first message must be a handshake"))
                 return
@@ -593,7 +633,7 @@ class _Daemon:
                     warnings=list(self._warnings),
                 ),
             )
-            request = await self._read_request(reader)
+            request = await self._read_request(reader, _REQUEST_TIMEOUT_S)
             if isinstance(request, protocol.Stop) and request.instance_id == self._instance_id:
                 self._mark_exit()
                 try:
@@ -621,8 +661,10 @@ class _Daemon:
             else:
                 conn.close()
 
-    async def _read_request(self, reader: asyncio.StreamReader) -> protocol.Request:
-        data = await asyncio.wait_for(_read_frame(reader), _CLIENT_TIMEOUT_S)
+    async def _read_request(
+        self, reader: asyncio.StreamReader, timeout_s: float
+    ) -> protocol.Request:
+        data = await asyncio.wait_for(_read_frame(reader), timeout_s)
         return protocol.decode_request(data)
 
     async def _send(self, writer: asyncio.StreamWriter, message: protocol.Response) -> None:
@@ -631,12 +673,13 @@ class _Daemon:
 
     async def _respond(self, request: protocol.Request) -> protocol.Response:
         if isinstance(request, protocol.Status):
-            return await self._status()
+            return await self._status(with_counts=True)
         if isinstance(request, protocol.WaitReady):
             timeout_s = min(max(request.timeout_s, 0.0), _MAX_WAIT_READY_S)
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._live.wait(), timeout_s)
-            return await self._status()
+            # Every read command sends this. It wants the phase, not six table counts.
+            return await self._status(with_counts=False)
         if isinstance(request, protocol.Heartbeat):
             return protocol.Ok()
         if isinstance(request, protocol.Stop):
@@ -650,18 +693,24 @@ class _Daemon:
             return str(protocol.PHASE_STARTING)
         return self._pipeline.phase
 
-    async def _status(self) -> protocol.StatusOk:
-        loop = asyncio.get_running_loop()
-        counts = await loop.run_in_executor(None, _read_counts, self._paths.store_db)
+    async def _status(self, *, with_counts: bool) -> protocol.StatusOk:
         pipeline = self._pipeline if self._pipeline_started else None
+        loop = asyncio.get_running_loop()
+        disk = await loop.run_in_executor(
+            None, _read_disk_facts, self._paths.store_db, pipeline, with_counts
+        )
         errors: list[str] = [self._settings_problem] if self._settings_problem else []
-        source_errors: dict[str, str] = {}
         stats: dict[str, Any] = {}
         specs: tuple[SourceSpec, ...] = ()
         if pipeline is not None:
             specs = pipeline.sources
-            source_errors = pipeline.source_errors()
-            errors.extend(pipeline.recent_errors())
+            recent = pipeline.recent_errors()
+            failure = pipeline.failure()
+            if failure is not None:
+                # First, where a client that sees the failed phase looks for the reason.
+                errors.append(failure)
+                recent = [error for error in recent if error != failure]
+            errors.extend(recent)
             stats = pipeline.stats()
         elif self._settings is not None:
             specs = self._settings.enabled_specs()
@@ -671,11 +720,11 @@ class _Daemon:
             store_id=self._store_id,
             sources=[
                 protocol.SourceStatus(
-                    name=s.name, agent=s.agent, root=s.root, error=source_errors.get(s.name)
+                    name=s.name, agent=s.agent, root=s.root, error=disk.source_errors.get(s.name)
                 )
                 for s in specs
             ],
-            counts=counts,
+            counts=disk.counts,
             errors=errors,
             stats=stats,
         )

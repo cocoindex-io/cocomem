@@ -17,7 +17,7 @@ from typing import Any
 
 import zstandard
 
-from cocomem.adapters.base import iter_lines
+from cocomem.adapters.base import DecodeError, iter_records, parse_json
 from cocomem.model import (
     KIND_ANSWER,
     KIND_COMMAND,
@@ -88,11 +88,15 @@ class CodexAdapter:
     def decode(self, rel_path: PurePath, data: bytes) -> bytes:
         if not rel_path.name.endswith(".zst"):
             return data
-        # A streaming reader: a frame may not record its decompressed size.
+        # A streaming reader: a frame may not record its decompressed size. A frame that
+        # is cut short (a file still being written) gives the text before the cut.
         reader = zstandard.ZstdDecompressor().stream_reader(
             io.BytesIO(data), read_across_frames=True
         )
-        return bytes(reader.read())
+        try:
+            return bytes(reader.read())
+        except zstandard.ZstdError as e:
+            raise DecodeError(f"{rel_path}: not a valid zstd file: {e}") from e
 
     def parse(self, rel_path: PurePath, data: bytes) -> RawSession:
         session_id = self.session_id(rel_path)
@@ -101,14 +105,8 @@ class CodexAdapter:
         raw = RawSession(session_id=session_id)
         seen_meta = False
 
-        for line in iter_lines(self.decode(rel_path, data)):
-            obj = line.obj
-            if obj is None:
-                if not line.blank:
-                    raw.n_bad_lines += 1
-                continue
-            raw.n_records += 1
-            record_type = obj.get("type")
+        for seq, obj in iter_records(self.decode(rel_path, data), raw):
+            record_type = _str(obj.get("type"))
             payload = obj.get("payload")
             if not isinstance(payload, dict):
                 payload = {}
@@ -140,9 +138,7 @@ class CodexAdapter:
             if not known:
                 raw.n_unknown_records += 1
             if blocks:
-                raw.records.append(
-                    RawRecord(seq=line.seq, ts=_str(obj.get("timestamp")), blocks=blocks)
-                )
+                raw.records.append(RawRecord(seq=seq, ts=_str(obj.get("timestamp")), blocks=blocks))
         return raw
 
 
@@ -178,7 +174,7 @@ def _response_item_blocks(
     payload: dict[str, Any], is_subagent: bool
 ) -> tuple[list[RawBlock], bool]:
     """The blocks of a ``response_item`` record, and whether its payload type is known."""
-    item_type = payload.get("type")
+    item_type = _str(payload.get("type"))
     if item_type == "message":
         role = payload.get("role")
         texts = _texts(payload.get("content"))
@@ -234,13 +230,9 @@ def _tool_name(payload: dict[str, Any]) -> str | None:
 
 
 def _function_call_block(payload: dict[str, Any]) -> RawBlock:
+    # The arguments are JSON inside a JSON string, so they are parsed a second time.
     arguments = payload.get("arguments")
-    parsed: object = None
-    if isinstance(arguments, str):
-        try:
-            parsed = json.loads(arguments)
-        except ValueError:
-            parsed = None
+    parsed = parse_json(arguments) if isinstance(arguments, str) else None
     if isinstance(parsed, dict):
         tool_input = parsed
         text = _render_arguments(parsed)
@@ -284,7 +276,7 @@ def _event_blocks(payload: dict[str, Any]) -> tuple[list[RawBlock], bool]:
     Completion items repeat what happened in a structured form. Codex does not link them
     to tool calls by any id, so they become events of their own.
     """
-    event_type = payload.get("type")
+    event_type = _str(payload.get("type"))
     if event_type != "item_completed":
         return [], event_type in _KNOWN_UNUSED_EVENTS
     item = payload.get("item")

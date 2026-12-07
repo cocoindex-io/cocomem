@@ -27,14 +27,15 @@ from cocomem.model import Checkout
 from cocomem.paths import FILE_MODE, Paths, PermissionsError, get_paths, secure_file
 
 UNKNOWN_PROJECT = "unknown"
+_PATH_PREFIX = "path:"
 
 _GIT_TIMEOUT_S = 5.0
 _BUSY_TIMEOUT_S = 5.0
 
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _SCP_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")
-# The first `/worktrees/<name>` part of a path, with the `.claude` before it if any.
-_WORKTREE_RE = re.compile(r"^(?P<base>.*?)(?:/\.claude)?/worktrees/(?P<name>[^/]+)")
+# A `/worktrees/<name>` part of a path. This covers `.claude/worktrees/<name>`.
+_WORKTREE_PART_RE = re.compile(r"/worktrees/[^/]+")
 
 # Variables that point git at one repository. Inside a git hook they are set, and they
 # would make every directory look like that repository.
@@ -69,32 +70,50 @@ def resolve_checkout(
         paths = get_paths()
 
     cached = _cache_get(paths, cwd)
-    if cached is not None:
+    if cached is None:
+        checkout, exact = _resolve(cwd, repo_url)
+        if exact:
+            _cache_put(paths, cwd, checkout)
+        return checkout
+    if not cached.project_id.startswith(_PATH_PREFIX):
         return cached
 
+    # A path project is the weakest answer the cache holds: the repository had no remote
+    # then. It may have one now, or the session log may name one.
+    better: Checkout | None = None
     if os.path.isdir(cwd):
-        repo = _git_repo(cwd)
-        if repo is None:
-            return _fallback(cwd, repo_url, cwd)
-        checkout = _checkout(_project_id(cwd, repo, repo_url), _lexical_root(cwd, repo.toplevel))
-    else:
-        # The directory is gone. A worktree path still says where its checkout started and
-        # where its main repository is; any other path is its own checkout root.
-        worktree = _WORKTREE_RE.match(cwd)
-        if worktree is not None:
-            checkout_root = cwd[: worktree.end()]
-            start = worktree.group("base") or os.sep
-        else:
-            checkout_root = cwd
-            start = cwd
-        ancestor = _nearest_existing_dir(start)
+        checkout, exact = _resolve(cwd, repo_url)
+        if exact:
+            better = checkout
+    if better is None and repo_url and (project_id := normalize_remote(repo_url)):
+        better = _checkout(project_id, cached.checkout_root)
+    if better is None or better == cached:
+        return cached
+    _cache_put(paths, cwd, better)
+    return better
+
+
+def _resolve(cwd: str, repo_url: str | None) -> tuple[Checkout, bool]:
+    """The answer for ``cwd`` from git and from the path, and whether it is exact.
+
+    An answer that is not exact is the fallback: no repository was found, or a git call
+    failed. It must not be cached, so that a later run can do better.
+    """
+    # Git is asked from the nearest folder that still exists. When a worktree is gone,
+    # its path still says where its checkout started, and the folders above it say which
+    # repository it belonged to.
+    ancestor = _nearest_existing_dir(cwd)
+    gone_root = _gone_worktree_root(cwd)
+    try:
         repo = _git_repo(ancestor) if ancestor is not None else None
         if ancestor is None or repo is None:
-            return _fallback(cwd, repo_url, checkout_root)
-        checkout = _checkout(_project_id(ancestor, repo, repo_url), checkout_root)
-
-    _cache_put(paths, cwd, checkout)
-    return checkout
+            return _fallback(cwd, repo_url, gone_root or cwd), False
+        # For a folder deleted from a working tree that is still there, the checkout root
+        # is the top of that working tree, so file paths are relative to the repository.
+        checkout_root = gone_root or _lexical_root(ancestor, repo.toplevel)
+        return _checkout(_project_id(ancestor, repo, repo_url), checkout_root), True
+    except _GitFailedError:
+        return _fallback(cwd, repo_url, gone_root or cwd), False
 
 
 def normalize_remote(url: str) -> str:
@@ -122,6 +141,14 @@ def normalize_remote(url: str) -> str:
 # --- resolution --------------------------------------------------------------------------
 
 
+class _GitFailedError(Exception):
+    """A git call did not run to an answer: git is missing, or it timed out, or it broke.
+
+    This is not the same as git answering "no" (not a repository, no remote). An answer
+    built on a failed call would be a guess, and a guess must not reach the cache.
+    """
+
+
 class _GitRepo:
     """The working tree that contains a directory."""
 
@@ -144,10 +171,10 @@ def _checkout(project_id: str, checkout_root: str | None) -> Checkout:
 
 
 def _fallback(cwd: str | None, repo_url: str | None, checkout_root: str | None) -> Checkout:
-    """The answer when no repository was found. It is not cached, so a later run can do better."""
+    """The answer when no repository was found. It is never cached."""
     project_id = normalize_remote(repo_url) if repo_url else ""
     if not project_id:
-        project_id = f"path:{cwd}" if cwd else UNKNOWN_PROJECT
+        project_id = f"{_PATH_PREFIX}{cwd}" if cwd else UNKNOWN_PROJECT
     return _checkout(project_id, checkout_root)
 
 
@@ -155,9 +182,10 @@ def _project_id(directory: str, repo: _GitRepo, repo_url: str | None) -> str:
     """The project of a directory inside a git working tree."""
     project_id = normalize_remote(repo_url) if repo_url else ""
     if not project_id:
-        origin = _git(directory, "config", "--get", "remote.origin.url")
+        # `git config --get` exits with 1 when the key is not set: there is no remote.
+        origin = _git(directory, "config", "--get", "remote.origin.url", no_answer=(1,))
         project_id = normalize_remote(origin) if origin else ""
-    return project_id or f"path:{repo.main_root}"
+    return project_id or f"{_PATH_PREFIX}{repo.main_root}"
 
 
 def _lexical_root(cwd: str, toplevel: str) -> str:
@@ -180,6 +208,15 @@ def _lexical_root(cwd: str, toplevel: str) -> str:
     return toplevel
 
 
+def _gone_worktree_root(cwd: str) -> str | None:
+    """The root of the worktree that held ``cwd``, when that worktree no longer exists."""
+    for part in _WORKTREE_PART_RE.finditer(cwd):
+        root = cwd[: part.end()]
+        if not os.path.isdir(root):
+            return root
+    return None
+
+
 def _nearest_existing_dir(path: str) -> str | None:
     while True:
         if os.path.isdir(path):
@@ -192,22 +229,23 @@ def _nearest_existing_dir(path: str) -> str | None:
 
 def _git_repo(directory: str) -> _GitRepo | None:
     """The working tree that contains ``directory``, or None when it is not inside one."""
-    out = _git(
-        directory, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir"
-    )
-    if out is None:
-        # A git without --path-format prints the common directory relative to `directory`.
-        out = _git(directory, "rev-parse", "--show-toplevel", "--git-common-dir")
+    # `rev-parse` exits with 128 outside a repository, and in a bare one. The common
+    # directory is printed relative to `directory` when it is under it.
+    out = _git(directory, "rev-parse", "--show-toplevel", "--git-common-dir", no_answer=(128,))
     lines = out.splitlines() if out else []
     if len(lines) != 2 or not lines[0] or not lines[1]:
         return None
     return _GitRepo(
-        toplevel=lines[0], common_dir=os.path.normpath(os.path.join(directory, lines[1]))
+        toplevel=lines[0], common_dir=os.path.realpath(os.path.join(directory, lines[1]))
     )
 
 
-def _git(directory: str, *args: str) -> str | None:
-    """The output of ``git -C <directory> <args>``, or None when git fails in any way."""
+def _git(directory: str, *args: str, no_answer: tuple[int, ...]) -> str | None:
+    """The output of ``git -C <directory> <args>``, or None when git answers "no".
+
+    ``no_answer`` lists the exit codes that are such an answer. Any other failure raises
+    ``_GitFailedError``.
+    """
     env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
     env["GIT_OPTIONAL_LOCKS"] = "0"
     try:
@@ -220,10 +258,12 @@ def _git(directory: str, *args: str) -> str | None:
             env=env,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        raise _GitFailedError(str(e)) from e
+    if result.returncode in no_answer:
         return None
     if result.returncode != 0:
-        return None
+        raise _GitFailedError(f"git {args[0]} exited with {result.returncode}")
     return result.stdout.strip() or None
 
 
@@ -239,8 +279,14 @@ def _connect(paths: Paths) -> sqlite3.Connection:
     secure_file(db)
     conn = sqlite3.connect(db, timeout=_BUSY_TIMEOUT_S)
     try:
-        conn.execute(_CREATE_TABLE)
-        conn.commit()
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cwd_checkout'"
+        ).fetchone()
+        if has_table is None:
+            # The first use. Another process may be here at the same moment; the busy
+            # timeout makes one of them wait for the other.
+            conn.execute(_CREATE_TABLE)
+            conn.commit()
     except BaseException:
         conn.close()
         raise
