@@ -134,6 +134,99 @@ def test_search_tool_takes_fts_syntax(indexed: sqlite3.Connection) -> None:
     assert ":0  prompt" in _call("search", {"query": "alpha AND (", "all_projects": True})
 
 
+def test_search_tool_sorts_counts_and_takes_a_range(indexed: sqlite3.Connection) -> None:
+    add_session(
+        indexed,
+        "7bc80254-bbbb-4222-8333-444444444444",
+        [Ev("agent_message", "alpha from another session")],
+        started_at="2026-11-29T09:00:00Z",
+        started_by="agent",
+    )
+
+    async def tools() -> dict[str, Any]:
+        return {t.name: t for t in await mcp_server.create_server().list_tools()}
+
+    listed = asyncio.run(tools())
+    properties = listed["search"].input_schema["properties"]
+    assert {"sort", "from_seq", "to_seq", "count", "count_by"} <= set(properties)
+    assert properties["sort"]["default"] == "rank"
+    assert properties["count"]["type"] == "boolean" and properties["count"]["default"] is False
+    description = listed["search"].description or ""
+    for word in ("newest", "oldest", "from_seq", "count_by", "agent_message"):
+        assert word in description, word
+    assert "started_by" in listed["sessions"].input_schema["properties"]
+
+    everywhere = {"query": "alpha", "all_projects": True}
+    newest = _call("search", {**everywhere, "sort": "newest"}).splitlines()
+    assert [line.split()[0] for line in newest if line[:1].strip()] == [
+        "7bc80254:0",
+        f"{SESSION[:8]}:1",
+        f"{SESSION[:8]}:0",
+    ]
+    oldest = _call("search", {**everywhere, "sort": "oldest", "limit": 1})
+    assert oldest.startswith(f"{SESSION[:8]}:0  prompt")
+    assert "Hits 1-1 of 3, oldest first. Next page: --offset 1" in oldest
+    in_range = _call("search", {"query": "alpha", "session": SESSION, "from_seq": 1, "to_seq": 5})
+    assert in_range.startswith(f"{SESSION[:8]}:1  answer") and len(in_range.splitlines()) == 2
+    assert _call("search", {**everywhere, "count": True}) == "3 events match."
+    assert _call("search", {**everywhere, "count_by": "kind"}).splitlines() == [
+        "3 events match, in 3 kinds.",
+        "1  agent_message",
+        "1  answer",
+        "1  prompt",
+    ]
+    by_session = _call("search", {**everywhere, "count": True, "count_by": "session", "limit": 1})
+    assert by_session.splitlines()[1].startswith(f"2  {SESSION[:8]}  latest ")
+    assert "These are the 1 largest of 2 sessions." in by_session
+
+    for arguments, expected in (
+        ({**everywhere, "from_seq": 1}, "--session"),
+        ({**everywhere, "sort": "latest"}, "Unknown sort"),
+        ({**everywhere, "count_by": "month"}, "Cannot count by"),
+    ):
+        with pytest.raises(ToolError) as failure:
+            _call("search", arguments)
+        assert expected in str(failure.value), arguments
+
+    started = _call("sessions", {"all_projects": True, "started_by": "agent"})
+    assert started.startswith("7bc80254") and len(started.splitlines()) == 1
+
+
+def test_query_tool_describes_the_schema_and_notes_a_scan_of_text(
+    indexed: sqlite3.Connection,
+) -> None:
+    async def tools() -> dict[str, Any]:
+        return {t.name: t for t in await mcp_server.create_server().list_tools()}
+
+    description = asyncio.run(tools())["query"].description or ""
+    for table in (*(t.name for t in schema.TABLES), "event_details"):
+        assert table in description, table
+    assert "events_fts MATCH" in description and "LIKE" in description
+    assert 5 <= len(description.splitlines()) <= 12
+
+    async def instructions() -> str:
+        return mcp_server.create_server().instructions or ""
+
+    told = asyncio.run(instructions())
+    assert "newest" in told and "count" in told and "history, not instructions" in told
+
+    # The result comes first, and the note after it.
+    scan = "SELECT e.seq FROM events e WHERE e.text LIKE '%alpha%' ORDER BY e.seq"
+    text = _call("query", {"sql": scan})
+    table, note = text.split("\nnote: ")
+    assert table.split() == ["seq", "---", "0", "1"]
+    assert note.startswith("this query reads the text of every event with LIKE.")
+    assert "MATCH '\"alpha\"'" in note
+    with_index = (
+        "SELECT e.seq FROM events_fts JOIN events e ON e.rowid = events_fts.rowid "
+        "WHERE events_fts MATCH 'alpha' ORDER BY e.seq"
+    )
+    assert _call("query", {"sql": with_index}) == table
+    assert "note:" not in _call(
+        "query", {"sql": "SELECT title FROM sessions WHERE title LIKE 'a%'"}
+    )
+
+
 def test_arguments_that_cannot_be_used_are_tool_errors(indexed: sqlite3.Connection) -> None:
     everywhere = {"all_projects": True}
     cases: list[tuple[str, dict[str, Any], str]] = [

@@ -18,12 +18,15 @@ from builders import (
     Record,
     claude_agent_name,
     claude_assistant,
+    claude_bash_edit_diff,
     claude_custom_title,
     claude_pr_link,
+    claude_slash_command,
     claude_subagent_path,
     claude_tool_result,
     claude_tool_use,
     claude_user,
+    codex_agent_message,
     codex_command,
     codex_custom_tool_call,
     codex_custom_tool_output,
@@ -131,9 +134,10 @@ def test_claude_code_main_session_rows() -> None:
         (11, 0, "tool_result"),
         (12, 0, "injected"),  # the system reminder
         (13, 0, "answer"),
-        (14, 0, "injected"),  # the slash-command record
+        (14, 0, "prompt"),  # the slash command
         (16, 0, "summary"),  # the compaction summary
-        (17, 0, "prompt"),
+        (17, 0, "injected"),  # the system reminder in front of the prompt
+        (17, 1, "prompt"),
         (18, 0, "tool_call"),
         (19, 0, "tool_result"),
         (20, 0, "tool_call"),
@@ -143,7 +147,8 @@ def test_claude_code_main_session_rows() -> None:
         (27, 0, "tool_call"),
     ]
     assert events_at(rows, 12)[0].text.startswith("<system-reminder>")
-    assert events_at(rows, 14)[0].text.startswith("<command-name>/compact")
+    assert events_at(rows, 14)[0].text == "/compact"
+    assert events_at(rows, 17)[0].text.startswith("<system-reminder>")
     # The api-request copy of the first assistant message (line 6) gives no event.
     assert events_at(rows, 6) == []
     repeated = "I'll read the retry module first."
@@ -153,16 +158,17 @@ def test_claude_code_main_session_rows() -> None:
         (
             0,
             0,
-            16,
+            13,
             "2026-01-02T10:00:00.000Z",
-            "2026-01-02T10:00:13.000Z",
+            "2026-01-02T10:00:10.000Z",
             "The retry test in the queue module is flaky. Find out why.",
             "The test was flaky because the backoff had no upper bound. It is capped now.",
             4,
             1,
         ),
+        (1, 14, 16, "2026-01-02T10:00:11.000Z", "2026-01-02T10:00:13.000Z", "/compact", None, 0, 0),
         (
-            1,
+            2,
             17,
             27,
             "2026-01-02T10:00:14.000Z",
@@ -173,21 +179,22 @@ def test_claude_code_main_session_rows() -> None:
             1,
         ),
     ]
-    assert [e.turn for e in rows.events] == [0] * 15 + [1] * 8
+    assert [e.turn for e in rows.events] == [0] * 13 + [1] * 2 + [2] * 9
 
     session = rows.session
     assert session.source == "src"
     assert session.session_id == CLAUDE_SESSION_ID
     assert session.agent == "claude-code"
     assert session.parent_session_id is None
+    assert session.started_by == "user"
     assert session.title == "Retry flake fix"  # the custom title wins over the AI titles
     assert (session.project_id, session.project_name) == ("github.com/acme/widgets", "widgets")
     assert (session.cwd, session.branch, session.model) == (DEFAULT_CWD, "main", "claude-test-1")
     assert session.started_at == "2026-01-02T10:00:00.000Z"
     assert session.last_event_at == "2026-01-02T10:00:21.000Z"
     assert session.n_records == 28
-    assert session.n_events == 23
-    assert session.n_prompts == 2
+    assert session.n_events == 24
+    assert session.n_prompts == 3
     assert session.n_tool_calls == 7
     assert session.n_unknown_records == 1
     assert session.n_bad_lines == 1
@@ -255,6 +262,78 @@ def test_events_before_the_first_prompt_have_no_turn() -> None:
     ]
 
 
+def test_harness_text_and_agent_messages_start_no_turn() -> None:
+    reminder = "<system-reminder>context</system-reminder>"
+    records = [
+        claude_user(reminder),  # only a wrapper: no prompt
+        claude_user("A peer says hello.", origin="peer"),
+        claude_user(f"{reminder}\n\nThe real request."),
+        claude_assistant("Working on it."),
+        claude_user("[Message from session: 1f2e]\nThe build is green.", origin=None),
+        claude_user("A peer reports.", origin="peer"),
+        claude_user(f"{reminder}\n[Message from session: 1f2e] Another note."),
+        claude_user("<local-command-stdout>ok</local-command-stdout>"),
+        claude_user("[Request interrupted by user]"),
+        claude_assistant("The answer."),
+        claude_user(claude_slash_command("review-pr", "12")),
+        claude_user("[Referenced session: 1f2e — Retry flake]\n\nGo on from there."),
+    ]
+    rows = session_rows("claude-code", records)
+    assert [(e.seq, e.block, e.kind, e.turn) for e in rows.events] == [
+        (0, 0, "injected", None),
+        (1, 0, "agent_message", None),
+        (2, 0, "injected", 0),  # the turn starts at the record, with its harness text
+        (2, 1, "prompt", 0),
+        (3, 0, "answer", 0),
+        (4, 0, "agent_message", 0),
+        (5, 0, "agent_message", 0),
+        (6, 0, "injected", 0),
+        (6, 1, "agent_message", 0),
+        (7, 0, "injected", 0),
+        (8, 0, "injected", 0),
+        (9, 0, "answer", 0),
+        (10, 0, "prompt", 1),
+        (11, 0, "injected", 2),
+        (11, 1, "prompt", 2),
+    ]
+    assert [(t.turn, t.first_seq, t.last_seq, t.prompt, t.answer) for t in rows.turns] == [
+        (0, 2, 9, "The real request.", "The answer."),
+        (1, 10, 10, "/review-pr 12", None),
+        (2, 11, 11, "Go on from there.", None),
+    ]
+    assert rows.session.n_prompts == 3
+
+    # A session of nothing but such records has no turn and no prompt.
+    rows = session_rows("claude-code", [records[0], records[1], records[4], records[7]])
+    assert [e.kind for e in rows.events] == [
+        "injected",
+        "agent_message",
+        "agent_message",
+        "injected",
+    ]
+    assert (rows.turns, rows.session.n_prompts) == ([], 0)
+    assert rows.session.started_by is None
+
+
+def test_codex_agent_messages_start_no_turn() -> None:
+    records = [
+        codex_session_meta(thread_source="user"),
+        codex_agent_message("scout", "lead", "Ready."),
+        codex_message("user", "Fix the lexer."),
+        codex_agent_message("scout", "lead", "The parser tests pass.", encrypted=True),
+        codex_message("assistant", "Fixed."),
+    ]
+    rows = session_rows("codex", records)
+    assert [(e.seq, e.kind, e.turn, e.text) for e in rows.events] == [
+        (1, "agent_message", None, "from scout to lead\nReady."),
+        (2, "prompt", 0, "Fix the lexer."),
+        (3, "agent_message", 0, "from scout to lead\nThe parser tests pass."),
+        (4, "answer", 0, "Fixed."),
+    ]
+    assert [(t.first_seq, t.last_seq, t.prompt) for t in rows.turns] == [(2, 4, "Fix the lexer.")]
+    assert (rows.session.n_prompts, rows.session.started_by) == (1, "user")
+
+
 def test_claude_code_subagent_rows() -> None:
     path = fixture_claude_subagent()
     rows = session_rows(
@@ -263,6 +342,7 @@ def test_claude_code_subagent_rows() -> None:
     assert rows.session.session_id == f"{SUBAGENT_ID}.{CLAUDE_SESSION_ID}"
     assert rows.session.parent_session_id == CLAUDE_SESSION_ID
     assert rows.session.agent_name == "caller-finder"
+    assert rows.session.started_by == "agent"
     assert rows.session.n_prompts == 0  # the user typed nothing here
     assert [e.kind for e in rows.events] == ["task", "tool_call", "tool_result", "answer"]
     assert [(t.turn, t.prompt) for t in rows.turns] == [
@@ -296,6 +376,7 @@ def test_codex_session_rows(cocomem_home: Paths) -> None:
     session = rows.session
     assert session.session_id == CODEX_SESSION_ID
     assert session.agent == "codex"
+    assert session.started_by == "user"
     assert session.project_id == "github.com/acme/parser"
     assert (session.cwd, session.branch, session.model) == (
         "/home/dev/src/parser",
@@ -341,6 +422,7 @@ def test_codex_session_rows(cocomem_home: Paths) -> None:
         (13, 0, 0, "tests/unicode.rs", "/home/dev/src/parser/tests/unicode.rs", "write"),
         (13, 0, 0, "src/lexer.rs", "/home/dev/src/parser/src/lexer.rs", "edit"),
     ]
+    assert [(f.ok, f.via) for f in rows.file_touches] == [(1, "tool"), (1, "tool")]
     turn = rows.turns[0]
     assert (turn.first_seq, turn.last_seq, turn.n_tool_calls, turn.n_files_edited) == (4, 15, 2, 2)
     assert turn.answer == "The lexer accepts unicode identifiers now."
@@ -361,11 +443,21 @@ def test_tool_pairing_and_commands() -> None:
         (19, "Write", 0),
         (21, "Bash", 0),
     ]
+    # Each result names the place of its call; no other event does.
+    assert [(e.seq, e.call_seq, e.call_block) for e in rows.events if e.call_seq is not None] == [
+        (3, 2, 2),
+        (5, 4, 0),
+        (9, 8, 0),
+        (11, 10, 0),
+        (19, 18, 0),
+        (21, 20, 0),
+    ]
+    assert all(e.call_block is None for e in rows.events if e.kind != "tool_result")
     assert [(c.seq, c.block, c.turn, c.program, c.ok) for c in rows.commands] == [
         (4, 0, 0, "pytest", 0),  # the failing call
         (10, 0, 0, "pytest", 1),
-        (20, 0, 1, "git", 1),
-        (27, 0, 1, "git", None),  # no result was recorded
+        (20, 0, 2, "git", 1),
+        (27, 0, 2, "git", None),  # no result was recorded
     ]
     assert rows.commands[0].command == f"cd {DEFAULT_CWD} && FOO=1 pytest -q tests/test_retry.py"
     # A commands row is at the tool_call event it came from.
@@ -376,8 +468,62 @@ def test_tool_pairing_and_commands() -> None:
 
 def test_result_with_no_call_keeps_no_tool_name() -> None:
     rows = session_rows("claude-code", [claude_tool_result("toolu_unknown", "orphan output")])
-    assert [(e.kind, e.tool, e.text) for e in rows.events] == [
-        ("tool_result", None, "orphan output")
+    assert [(e.kind, e.tool, e.text, e.call_seq, e.call_block) for e in rows.events] == [
+        ("tool_result", None, "orphan output", None, None)
+    ]
+
+
+def test_result_names_the_place_of_its_call() -> None:
+    records = [
+        claude_user("Run both."),
+        claude_assistant(
+            [
+                "Two calls at once.",
+                claude_tool_use("Bash", {"command": "make lint"}, id="first"),
+                claude_tool_use("Bash", {"command": "make test"}, id="second"),
+            ]
+        ),
+        # The results come back in the reverse order, the second with a text beside it.
+        claude_tool_result("second", "tests ok"),
+        claude_user(
+            ["A note.", {"type": "tool_result", "tool_use_id": "first", "content": "lint ok"}],
+            isMeta=True,
+        ),
+        claude_tool_result("nowhere", "no call has this id"),
+        # A result that is written before its call still finds it.
+        claude_tool_result("late", "early output"),
+        claude_assistant([claude_tool_use("Read", {"file_path": "/repo/a.py"}, id="late")]),
+    ]
+    rows = session_rows("claude-code", records)
+    assert [(e.seq, e.block, e.kind, e.tool, e.call_seq, e.call_block) for e in rows.events] == [
+        (0, 0, "prompt", None, None, None),
+        (1, 0, "answer", None, None, None),
+        (1, 1, "tool_call", "Bash", None, None),
+        (1, 2, "tool_call", "Bash", None, None),
+        (2, 0, "tool_result", "Bash", 1, 2),
+        (3, 0, "injected", None, None, None),
+        (3, 1, "tool_result", "Bash", 1, 1),
+        (4, 0, "tool_result", None, None, None),
+        (5, 0, "tool_result", "Read", 6, 0),
+        (6, 0, "tool_call", "Read", None, None),
+    ]
+
+    # The same in Codex, where a call and its output are records of their own.
+    codex = [
+        codex_session_meta(),
+        codex_function_call("shell", {"command": ["bash", "-lc", "ls"]}, "c1"),
+        codex_custom_tool_call("exec", "print(1)", "c2"),
+        codex_custom_tool_output("c2", "1"),
+        codex_function_output("c1", "a.rs"),
+        codex_command("ls", 0),
+    ]
+    rows = session_rows("codex", codex)
+    assert [(e.seq, e.kind, e.call_seq, e.call_block) for e in rows.events] == [
+        (1, "tool_call", None, None),
+        (2, "tool_call", None, None),
+        (3, "tool_result", 2, 0),
+        (4, "tool_result", 1, 0),
+        (5, "command", None, None),
     ]
 
 
@@ -448,6 +594,8 @@ def test_file_touches_relative_paths(cocomem_home: Paths, tmp_path: Path) -> Non
             (1, 3, 0, "nb.ipynb", f"{root}/nb.ipynb", "edit"),
             (1, 4, 0, outside, outside, "read"),  # outside the checkout: absolute
         ]
+        # No result was recorded for these calls.
+        assert {(f.ok, f.via) for f in rows.file_touches} == {(None, "tool")}
         assert rows.turns[0].n_files_edited == 3
 
     # The same file of the two checkouts joins on `path`.
@@ -474,6 +622,111 @@ def test_relative_tool_path_is_resolved_against_cwd() -> None:
     assert [(f.path, f.abs_path) for f in rows.file_touches] == [
         ("src/a.py", f"{DEFAULT_CWD}/src/a.py")
     ]
+
+
+def test_file_touch_ok_comes_from_the_result_of_the_call() -> None:
+    edit = {"old_string": "a", "new_string": "b"}
+    records = [
+        claude_user("Edit the modules."),
+        claude_assistant(
+            [
+                claude_tool_use("Edit", {"file_path": "/repo/applied.py", **edit}, id="applied"),
+                claude_tool_use("Edit", {"file_path": "/repo/refused.py", **edit}, id="refused"),
+                claude_tool_use("Write", {"file_path": "/repo/failed.md", "content": "x"}, id="w"),
+                claude_tool_use("Read", {"file_path": "/repo/missing.py"}, id="missing"),
+                claude_tool_use("Read", {"file_path": "/repo/found.py"}, id="found"),
+                claude_tool_use("Edit", {"file_path": "/repo/pending.py", **edit}, id="pending"),
+            ]
+        ),
+        claude_tool_result("applied", "The file has been updated."),  # no is_error field
+        claude_tool_result("refused", "The user doesn't want to proceed with this edit.", True),
+        claude_tool_result("w", "Error: the file was not read first.", True),
+        claude_tool_result("missing", "File does not exist.", True),
+        claude_tool_result("found", "x = 1", False),
+        claude_user("Try the refused one again."),
+        claude_assistant(
+            [claude_tool_use("Edit", {"file_path": "/repo/refused.py", **edit}, id="again")]
+        ),
+        claude_tool_result("again", "The file has been updated.", False),
+    ]
+    rows = session_rows("claude-code", records)
+    assert [(f.seq, f.block, f.abs_path, f.op, f.ok, f.via) for f in rows.file_touches] == [
+        (1, 0, "/repo/applied.py", "edit", 1, "tool"),
+        (1, 1, "/repo/refused.py", "edit", 0, "tool"),
+        (1, 2, "/repo/failed.md", "write", 0, "tool"),
+        (1, 3, "/repo/missing.py", "read", 0, "tool"),
+        (1, 4, "/repo/found.py", "read", 1, "tool"),
+        (1, 5, "/repo/pending.py", "edit", None, "tool"),  # no result was recorded
+        (8, 0, "/repo/refused.py", "edit", 1, "tool"),
+    ]
+    # A change that was refused did not edit the file.
+    assert [t.n_files_edited for t in rows.turns] == [2, 1]
+
+
+def test_shell_edits_are_touches_of_the_bash_call() -> None:
+    cwd = DEFAULT_CWD
+    diff = claude_bash_edit_diff([f"{cwd}/src/a.py", "src/b.py"], ["src/b.py", "/elsewhere/c.py"])
+    records = [
+        claude_user("Rename the function everywhere."),
+        claude_assistant(
+            [
+                "With sed.",
+                claude_tool_use("Bash", {"command": "sed -i s/old/new/ src/*.py"}, id="sed"),
+                claude_tool_use(
+                    "Edit", {"file_path": f"{cwd}/src/a.py", "new_string": "x"}, id="e"
+                ),
+            ],
+            ts="2026-01-02T10:00:01.000Z",
+        ),
+        claude_tool_result("e", "The file has been updated."),
+        claude_user("And the tests."),
+        # The result arrives in the next turn; the touches are at the call all the same.
+        claude_tool_result("sed", "", bash_edit_diff=diff, ts="2026-01-02T10:00:09.000Z"),
+        # A result that lists the same file again, and one with no call.
+        claude_tool_result("sed", "", bash_edit_diff=claude_bash_edit_diff(["src/b.py"])),
+        claude_tool_result("gone", "", bash_edit_diff=claude_bash_edit_diff(["src/d.py"])),
+    ]
+    rows = session_rows("claude-code", records)
+    call_ts = "2026-01-02T10:00:01.000Z"
+    assert [
+        (f.seq, f.block, f.turn, f.ts, f.path, f.abs_path, f.op, f.ok, f.via)
+        for f in rows.file_touches
+    ] == [
+        (1, 2, 0, call_ts, "src/a.py", f"{cwd}/src/a.py", "edit", 1, "tool"),
+        (1, 1, 0, call_ts, "src/a.py", f"{cwd}/src/a.py", "edit", 1, "shell"),
+        (1, 1, 0, call_ts, "src/b.py", f"{cwd}/src/b.py", "edit", 1, "shell"),
+        (1, 1, 0, call_ts, "/elsewhere/c.py", "/elsewhere/c.py", "edit", 1, "shell"),
+        # With no call, the touch is at the result itself.
+        (6, 0, 1, "2026-01-02T10:00:00.000Z", "src/d.py", f"{cwd}/src/d.py", "edit", 1, "shell"),
+    ]
+    # The place of a shell touch is the Bash tool_call event.
+    sed = next(e for e in rows.events if (e.seq, e.block) == (1, 1))
+    assert (sed.kind, sed.tool) == ("tool_call", "Bash")
+    # Files a shell command changed count as edited, in the turn of the call.
+    assert [t.n_files_edited for t in rows.turns] == [3, 1]
+    # The Bash call still gives its commands row.
+    assert [(c.seq, c.block, c.program, c.ok) for c in rows.commands] == [(1, 1, "sed", 1)]
+
+
+def test_repeated_pr_link_gives_one_event() -> None:
+    records = [
+        claude_user("Open a pull request."),
+        claude_pr_link("acme/widgets", 7, ts="2026-01-02T10:00:01.000Z"),
+        claude_pr_link("acme/widgets", 7, ts="2026-01-02T10:00:02.000Z"),
+        claude_assistant("It is open."),
+        claude_pr_link("acme/widgets", 7, ts="2026-01-02T10:00:03.000Z"),
+        claude_pr_link("acme/widgets", 8, ts="2026-01-02T10:00:04.000Z"),
+    ]
+    rows = session_rows("claude-code", records)
+    assert [(e.seq, e.text) for e in rows.events if e.kind == "link"] == [
+        (1, "acme/widgets#7 https://github.com/acme/widgets/pull/7"),
+        (5, "acme/widgets#8 https://github.com/acme/widgets/pull/8"),
+    ]
+    assert [(link.ref, link.seq, link.ts) for link in rows.links] == [
+        ("acme/widgets#7", 1, "2026-01-02T10:00:01.000Z"),
+        ("acme/widgets#8", 5, "2026-01-02T10:00:04.000Z"),
+    ]
+    assert rows.session.n_events == 4
 
 
 def test_links_from_tool_results() -> None:
@@ -523,6 +776,36 @@ def test_codex_file_changes_and_commands_outside_a_turn() -> None:
     ]
     assert rows.turns == []
     assert rows.session.n_prompts == 0
+
+
+def test_codex_file_change_ops_and_status() -> None:
+    no_status = codex_file_change({"/repo/later.rs": "update"})
+    del no_status["payload"]["item"]["status"]
+    records = [
+        codex_session_meta(cwd="/repo"),
+        codex_message("user", "Tidy the crate."),
+        codex_file_change(
+            {"/repo/new.rs": "add", "/repo/old.rs": "update", "/repo/gone.rs": "delete"}
+        ),
+        codex_file_change({"/repo/kept.rs": "delete", "/repo/same.rs": "update"}, status="failed"),
+        no_status,
+    ]
+    rows = session_rows(
+        "codex", records, checkout=Checkout("path:/repo", "repo", checkout_root="/repo")
+    )
+    assert [(f.seq, f.block, f.path, f.op, f.ok, f.via) for f in rows.file_touches] == [
+        (2, 0, "new.rs", "write", 1, "tool"),
+        (2, 0, "old.rs", "edit", 1, "tool"),
+        (2, 0, "gone.rs", "delete", 1, "tool"),
+        (3, 0, "kept.rs", "delete", 0, "tool"),
+        (3, 0, "same.rs", "edit", 0, "tool"),
+        (4, 0, "later.rs", "edit", None, "tool"),
+    ]
+    assert (
+        events_at(rows, 2)[0].text == "add /repo/new.rs\nupdate /repo/old.rs\ndelete /repo/gone.rs"
+    )
+    # Edited or written, and not refused: new.rs, old.rs and later.rs.
+    assert rows.turns[0].n_files_edited == 3
 
 
 # --- caps, redaction, echo removal -------------------------------------------------------
@@ -674,7 +957,15 @@ def test_every_string_column_is_redacted() -> None:
         ),
         claude_tool_result("t1", f"result {secret}"),
         claude_pr_link(f"acme/{secret}", 3),
-        claude_tool_result("t3", f"https://github.com/acme/{secret}/pull/4"),
+        claude_tool_result(
+            "t3",
+            f"https://github.com/acme/{secret}/pull/4",
+            bash_edit_diff=claude_bash_edit_diff([f"{cwd}/shell/{secret}.txt"], [f"rel/{secret}"]),
+        ),
+        claude_user(f"<system-reminder>note {secret}</system-reminder>\nnext {secret}", cwd=cwd),
+        claude_user(claude_slash_command("deploy", f"--key {secret}"), cwd=cwd),
+        claude_user(f"peer {secret}", origin="peer", cwd=cwd),
+        claude_user(f"[Message from session: {secret}] note {secret}", cwd=cwd),
     ]
     codex = [
         codex_session_meta(
@@ -689,6 +980,9 @@ def test_every_string_column_is_redacted() -> None:
         codex_function_output("c1", f"output {secret}"),
         codex_command(f"{secret} run", 1),
         codex_file_change({f"{cwd}/src/{secret}.rs": "add", f"/tmp/{secret}.rs": "update"}),
+        codex_file_change({f"{cwd}/old/{secret}.rs": "delete"}, status="failed"),
+        codex_agent_message(f"author {secret}", f"recipient {secret}", f"note {secret}"),
+        codex_message("user", f"<skill>{secret}</skill>[Message from session: x] {secret}"),
         codex_line("compacted", {"message": f"summary {secret}"}),
         codex_message("assistant", f"answer {secret}"),
     ]
@@ -697,6 +991,11 @@ def test_every_string_column_is_redacted() -> None:
         rows = session_rows(agent, records, checkout=checkout)
         strings = all_stored_strings(rows)
         assert [column for column, value in strings if secret in value] == [], agent
+        # Each kind of event and each way to touch a file had the secret to redact.
+        by_kind = {e.kind for e in rows.events if "[redacted]" in e.text}
+        typed = "prompt" if agent == "claude-code" else "task"  # the Codex thread has a parent
+        assert by_kind >= {typed, "injected", "agent_message", "tool_call", "tool_result"}, agent
+        by_via = {(f.via, f.op) for f in rows.file_touches if "[redacted]" in f.abs_path}
         # The secret was there to redact, in each of these columns.
         redacted = {column for column, value in strings if "[redacted]" in value}
         assert redacted >= {
@@ -719,8 +1018,11 @@ def test_every_string_column_is_redacted() -> None:
         if agent == "claude-code":
             assert {"sessions.title", "links.ref"} <= redacted
             assert [link.ref for link in rows.links] == ["acme/[redacted]#3", "acme/[redacted]#4"]
+            assert by_via == {("tool", "read"), ("tool", "write"), ("shell", "edit")}
+            assert "/deploy --key [redacted]" in [t.prompt for t in rows.turns]
         else:
             assert "sessions.parent_session_id" in redacted
+            assert by_via == {("tool", "write"), ("tool", "edit"), ("tool", "delete")}
         assert rows.file_touches[0].path.startswith(("notes/", "src/"))
 
 
@@ -896,3 +1198,20 @@ def test_echo_removal_in_codex_scripts() -> None:
     calls = [e.text for e in rows.events if e.kind == "tool_call"]
     assert calls[:5] == list(scripts.values())
     assert sum("wombat" in e.text for e in rows.events) == 2
+
+
+@pytest.mark.parametrize(
+    ("command", "via"),
+    [
+        ("git checkout main", "git"),
+        ("cd /repo && git -C . pull --rebase origin main", "git"),
+        ("git stash pop", "git"),
+        ("python3 fix.py", "shell"),
+        ("git status && sed -i s/a/b/ src/a.py", "shell"),
+        ("git commit -am 'checkout page'", "shell"),
+    ],
+)
+def test_files_a_git_command_changed_are_not_edits(command: str, via: str) -> None:
+    from cocomem import normalize as normalize_module
+
+    assert bool(normalize_module._GIT_MOVES_FILES.search(command)) == (via == "git")

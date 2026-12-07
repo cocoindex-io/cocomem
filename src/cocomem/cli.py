@@ -64,6 +64,8 @@ def _finish(outcome: ops.Outcome) -> None:
         typer.echo(note, err=True)
     if outcome.text:
         typer.echo(outcome.text, err=outcome.code != ops.EXIT_OK)
+    for advice in outcome.advice:
+        typer.echo(advice, err=True)
     if outcome.code != ops.EXIT_OK:
         raise typer.Exit(outcome.code)
 
@@ -111,15 +113,44 @@ def search(
     since: Annotated[str | None, typer.Option(help="For example 7d, 12h, 2026-11-01.")] = None,
     until: Annotated[str | None, typer.Option(help="A date or a time.")] = None,
     session: Annotated[str | None, typer.Option(help="One session, by id prefix.")] = None,
+    from_seq: Annotated[
+        int | None, typer.Option("--from", help="First record number. Needs --session.")
+    ] = None,
+    to_seq: Annotated[
+        int | None, typer.Option("--to", help="Last record number. Needs --session.")
+    ] = None,
     source: SourceOpt = None,
     file: Annotated[str | None, typer.Option(help="Only turns that touched this file.")] = None,
     tool: Annotated[str | None, typer.Option(help="Only events of this tool.")] = None,
-    limit: Annotated[int, typer.Option("-n", "--limit", min=1, max=1000)] = 10,
+    sort: Annotated[
+        str,
+        typer.Option(
+            help="rank: the best 1,000 matches, best first. newest or oldest: every match, "
+            "in time order."
+        ),
+    ] = "rank",
+    count: Annotated[
+        bool, typer.Option("--count", help="Print the exact number of matches, and no hits.")
+    ] = False,
+    count_by: Annotated[
+        str | None,
+        typer.Option("--by", help="With --count: count per session, kind, day or project."),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option(
+            "-n",
+            "--limit",
+            min=1,
+            max=1000,
+            help="Hits to print (default 10), or groups with --count --by (default 20).",
+        ),
+    ] = None,
     offset: Annotated[int, typer.Option(min=0)] = 0,
     fts: Annotated[bool, typer.Option("--fts", help="Pass the query to FTS5 unchanged.")] = False,
     as_json: JsonOpt = False,
 ) -> None:
-    """Find events in past sessions. Prints ranked snippets with their addresses."""
+    """Find events in past sessions. Prints snippets with their addresses, or a count."""
     _finish(
         ops.search(
             " ".join(query),
@@ -130,10 +161,15 @@ def search(
             since=since,
             until=until,
             session=session,
+            from_seq=from_seq,
+            to_seq=to_seq,
             file=file,
             tool=tool,
             limit=limit,
             offset=offset,
+            sort=sort,
+            count=count,
+            count_by=count_by,
             fts_syntax=fts,
             as_json=as_json,
             paths=_paths(),
@@ -183,6 +219,10 @@ def sessions(
     branch: Annotated[str | None, typer.Option()] = None,
     file: Annotated[str | None, typer.Option(help="Sessions that touched this file.")] = None,
     agent: Annotated[str | None, typer.Option(help="claude-code or codex.")] = None,
+    started_by: Annotated[
+        str | None,
+        typer.Option(help="user or agent: who started the session, when the log says."),
+    ] = None,
     source: SourceOpt = None,
     subagents: Annotated[bool, typer.Option("--subagents", help="Include subagents.")] = False,
     limit: Annotated[int, typer.Option("-n", "--limit", min=1)] = 20,
@@ -199,6 +239,7 @@ def sessions(
             branch=branch,
             file=file,
             agent=agent,
+            started_by=started_by,
             include_subagents=subagents,
             limit=limit,
             as_json=as_json,

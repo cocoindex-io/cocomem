@@ -30,6 +30,7 @@ from store_builder import (
     create_store,
     insert_rows,
     insert_session_rows,
+    minutes_after,
 )
 
 APP = "github.com/acme/app"
@@ -374,6 +375,270 @@ def test_search_pages_with_identical_sessions_in_two_sources(
         assert len(narrowed.hits) == 12
 
 
+def add_more_matches_than_the_window(conn: sqlite3.Connection) -> list[model.EventRow]:
+    """Three sessions in two projects with 1,250 events that have the word "numbat"."""
+    start = "2026-11-01T00:00:00Z"
+
+    def at(i: int) -> str:
+        return minutes_after(start, i * 7)
+
+    first = [
+        Ev("prompt" if i % 7 == 0 else "answer", f"numbat sighting {i}", ts=at(i))
+        for i in range(700)
+    ]
+    # The same times as the first session, so many events are tied on time.
+    second = [Ev("tool_result", f"numbat log {i}", tool="Bash", ts=at(i)) for i in range(400)]
+    second.append(Ev("answer", "nothing of interest here"))
+    third = build_session(
+        sid(3),
+        [Ev("answer", f"numbat elsewhere {i}", ts=at(900 + i)) for i in range(150)],
+        project_id=OTHER,
+        title="Elsewhere",
+    )
+    third.events[10].ts = None
+    rows = [*add_session(conn, sid(1), first, title="Sightings").events]
+    rows += add_session(conn, sid(2), second).events[:400]
+    insert_session_rows(conn, third)
+    return rows + third.events
+
+
+def test_search_sorted_by_time_pages_through_every_match(
+    cocomem_home: Paths, conn: sqlite3.Connection
+) -> None:
+    rows = add_more_matches_than_the_window(conn)
+    assert len(rows) == 1250
+    timed = [r for r in rows if r.ts is not None]
+    untimed = [(r.source, r.session_id, r.seq, r.block) for r in rows if r.ts is None]
+    oldest_first = [
+        (r.source, r.session_id, r.seq, r.block)
+        for r in sorted(timed, key=lambda r: (r.ts, r.source, r.session_id, r.seq, r.block))
+    ]
+
+    with store.open_reader(cocomem_home) as reader:
+
+        def pages(sort: str, limit: int) -> list[tuple[str, str, int, int]]:
+            seen: list[tuple[str, str, int, int]] = []
+            for offset in range(0, 1250 + limit, limit):
+                page = store.search(
+                    reader, "numbat", scope=Scope(), sort=sort, limit=limit, offset=offset
+                )
+                assert (page.total, page.sort) == (1250, sort)
+                assert len(page.hits) == max(0, min(limit, 1250 - offset))
+                seen += [(h.source, h.session_id, h.seq, h.block) for h in page.hits]
+            return seen
+
+        oldest = pages("oldest", 100)
+        assert len(set(oldest)) == 1250
+        assert oldest == oldest_first + untimed
+        newest = pages("newest", 90)
+        assert len(set(newest)) == 1250
+        assert newest == oldest_first[::-1] + untimed
+
+        # By rank, the same query stops at the window, and says how to go past it.
+        ranked = store.search(reader, "numbat", scope=Scope())
+        assert (ranked.total, ranked.total_in_window, ranked.sort) == (None, 1000, "rank")
+        assert "Hits 1-10 of 1,000+. Next page: --offset 10" in render.render_search(ranked)
+        with pytest.raises(store.SearchWindowExceeded) as failure:
+            store.search(reader, "numbat", scope=Scope(), offset=1000)
+        assert "--sort newest" in str(failure.value)
+
+        first_page = store.search(reader, "numbat", scope=Scope(), sort="newest", limit=3)
+        text = render.render_search(first_page)
+        assert text.splitlines()[0].startswith(f"{sid(3)[:8]}:149  answer  ")
+        assert text.splitlines()[-1] == "Hits 1-3 of 1,250, newest first. Next page: --offset 3"
+        as_json = json.loads(render.render_search(first_page, as_json=True))
+        assert (as_json["sort"], as_json["total"], len(as_json["hits"])) == ("newest", 1250, 3)
+        last_page = store.search(
+            reader, "numbat", scope=Scope(), sort="oldest", limit=100, offset=1200
+        )
+        assert len(last_page.hits) == 50
+        assert "Next page" not in render.render_search(last_page)
+        past_the_end = store.search(reader, "numbat", scope=Scope(), sort="oldest", offset=1250)
+        assert render.render_search(past_the_end) == (
+            "No more hits: the query has 1,250, and --offset is 1,250."
+        )
+
+        # The filters and the widening work as they do by rank.
+        prompts = store.search(
+            reader, "numbat", scope=Scope(project=APP), sort="oldest", kinds=["prompt"], limit=5
+        )
+        assert prompts.total == 100
+        assert [h.seq for h in prompts.hits] == [0, 7, 14, 21, 28]
+        widened = store.search(reader, "numbat quoll", scope=Scope(), sort="newest", limit=2)
+        assert widened.widened and widened.total == 1250 and len(widened.hits) == 2
+        nothing = store.search(reader, "quoll", scope=Scope(project=APP), sort="newest")
+        assert (nothing.hits, nothing.total) == ([], 0)
+        assert render.render_search(nothing) == "No hits."
+
+        with pytest.raises(store.BadArgument):
+            store.search(reader, "numbat", scope=Scope(), sort="newest", limit=1001)
+        with pytest.raises(store.BadArgument) as bad_sort:
+            store.search(reader, "numbat", scope=Scope(), sort="latest")
+        assert "rank, newest, oldest" in str(bad_sort.value)
+
+
+def test_search_counts_are_exact(cocomem_home: Paths, conn: sqlite3.Connection) -> None:
+    rows = add_more_matches_than_the_window(conn)
+    days: dict[str | None, int] = {}
+    for row in rows:
+        day = row.ts[:10] if row.ts else None
+        days[day] = days.get(day, 0) + 1
+    newest_days = sorted((d for d in days if d is not None), reverse=True)
+    assert len(newest_days) > 3 and days[None] == 1
+
+    with store.open_reader(cocomem_home) as reader:
+
+        def count(query: str = "numbat", scope: Scope | None = None, **options: Any) -> Any:
+            return store.search(reader, query, scope=scope or Scope(), count=True, **options)
+
+        def groups(by: str, **options: Any) -> list[tuple[str | None, int]]:
+            return [(g.key, g.count) for g in count(count_by=by, **options).groups]
+
+        everything = count()
+        assert (everything.total, everything.hits, everything.groups) == (1250, [], None)
+        assert render.render_search(everything) == "1,250 events match."
+        assert json.loads(render.render_search(everything, as_json=True)) == {
+            "count": 1250,
+            "other_projects_hits": None,
+        }
+        assert count(scope=Scope(project=APP)).total == 1100
+        assert count(kinds=["prompt"]).total == 100
+        assert count(since="2026-11-02", until="2026-11-02").total == days["2026-11-02"]
+        assert render.render_search(count("sighting 699")) == "1 event matches."
+        # A count is of the events that have all the words. It is not widened to any word.
+        assert count("numbat quoll").total == 0
+        assert render.render_search(count("numbat quoll")) == "No events match."
+        elsewhere = count("elsewhere", scope=Scope(project=APP))
+        assert (elsewhere.total, elsewhere.other_projects_hits) == (0, 150)
+        assert render.render_search(elsewhere) == (
+            "No events match in this project. Other projects have 150: search again with --all."
+        )
+        assert count("").total == 0
+
+        assert groups("session") == [(sid(1), 700), (sid(2), 400), (sid(3), 150)]
+        assert groups("kind") == [("answer", 750), ("tool_result", 400), ("prompt", 100)]
+        assert groups("project") == [(APP, 1100), (OTHER, 150)]
+        assert groups("day") == [*((d, days[d]) for d in newest_days), (None, 1)]
+        assert groups("kind", scope=Scope(project=OTHER)) == [("answer", 150)]
+        assert groups("session", kinds=["prompt"]) == [(sid(1), 100)]
+
+        by_session = count(count_by="session")
+        assert (by_session.total, by_session.n_groups) == (1250, 3)
+        lines = render.render_search(by_session).splitlines()
+        assert lines[0] == "1,250 events match, in 3 sessions."
+        assert lines[1].startswith(f"700  {sid(1)[:8]}  latest 2026-11-04 ")
+        assert lines[1].endswith('  app  "Sightings"')
+        assert lines[3].startswith(f"150  {sid(3)[:8]}  latest ") and len(lines) == 4
+
+        # At most -n groups, with a line that says how many there are in all.
+        two = count(count_by="session", limit=2)
+        assert ([g.count for g in two.groups], two.n_groups, two.total) == ([700, 400], 3, 1250)
+        assert render.render_search(two).splitlines()[-1] == (
+            "These are the 2 largest of 3 sessions. Raise -n to see more."
+        )
+        by_day = count(count_by="day", limit=2)
+        assert [g.key for g in by_day.groups] == newest_days[:2]
+        shown = render.render_search(by_day).splitlines()
+        assert shown[0] == f"1,250 events match, in {len(days)} days."
+        assert shown[1] == f"{days[newest_days[0]]}  {newest_days[0]}"
+        assert shown[-1] == f"These are the 2 newest of {len(days)} days. Raise -n to see more."
+        assert render.render_search(count(count_by="day", limit=50)).splitlines()[-1] == (
+            "1  (no time)"
+        )
+        assert len(count(count_by="day").groups) == len(days)  # the default is 20 groups
+        assert render.render_search(count(count_by="kind")).splitlines() == [
+            "1,250 events match, in 3 kinds.",
+            "750  answer",
+            "400  tool_result",
+            "100  prompt",
+        ]
+        assert render.render_search(count(count_by="project")).splitlines()[1:] == [
+            f"1,100  {APP}",
+            f"150  {OTHER}",
+        ]
+        as_json = json.loads(render.render_search(two, as_json=True))
+        assert (as_json["count"], as_json["count_by"], as_json["n_groups"]) == (1250, "session", 3)
+        assert as_json["groups"][0]["key"] == sid(1) and as_json["groups"][0]["count"] == 700
+        assert as_json["groups"][0]["short_id"] == sid(1)[:8] and "hits" not in as_json
+
+        # Naming a group is enough to ask for a count.
+        implied = store.search(reader, "numbat", scope=Scope(), count_by="kind")
+        assert implied.counted and implied.total == 1250 and implied.hits == []
+        for bad in ({"count_by": "month"}, {"offset": 5}):
+            with pytest.raises(store.BadArgument):
+                count(**bad)
+
+
+def test_search_in_a_range_of_records(
+    cocomem_home: Paths, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_session(conn, sid(1), [Ev("answer", f"gecko {i}") for i in range(30)])
+    add_session(conn, sid(2), [Ev("answer", f"gecko {i}") for i in range(30)])
+    with store.open_reader(cocomem_home) as reader:
+
+        def seqs(**options: Any) -> list[int]:
+            result = store.search(reader, "gecko", scope=Scope(), limit=50, **options)
+            assert {hit.session_id for hit in result.hits} <= {sid(1)}
+            return sorted(hit.seq for hit in result.hits)
+
+        assert seqs(session=sid(1), from_seq=10, to_seq=14) == [10, 11, 12, 13, 14]
+        assert seqs(session=sid(1)[:8], from_seq=27) == [27, 28, 29]
+        assert seqs(session=sid(1), to_seq=1) == [0, 1]
+        assert seqs(session=sid(1), from_seq=40) == []
+        assert seqs(session=sid(1), from_seq=5, to_seq=9, sort="newest") == [5, 6, 7, 8, 9]
+        in_range = store.search(
+            reader, "gecko", scope=Scope(), session=sid(1), from_seq=10, to_seq=19, count=True
+        )
+        assert in_range.total == 10
+
+        # A record number means nothing without its session.
+        for bounds in ({"from_seq": 10}, {"to_seq": 14}, {"from_seq": 10, "to_seq": 14}):
+            with pytest.raises(store.BadArgument) as failure:
+                store.search(reader, "gecko", scope=Scope(), **bounds)
+            assert "--session" in str(failure.value)
+        with pytest.raises(store.BadArgument):
+            store.search(reader, "gecko", scope=Scope(), session=sid(1), from_seq=-1)
+
+    set_up_without_daemon(cocomem_home, monkeypatch)
+    refused = ops.search("gecko", all_projects=True, from_seq=10, to_seq=14, paths=cocomem_home)
+    assert refused.code == ops.EXIT_USAGE and "--session" in refused.text
+    found = ops.search("gecko", session=sid(1), from_seq=10, to_seq=14, paths=cocomem_home)
+    assert found.code == ops.EXIT_OK and len(found.text.splitlines()) == 10
+
+
+def test_every_kind_can_be_searched_and_has_a_weight(
+    cocomem_home: Paths, conn: sqlite3.Connection
+) -> None:
+    assert set(store.KIND_WEIGHTS) == set(model.EVENT_KINDS)
+    assert store.KIND_WEIGHTS[model.KIND_AGENT_MESSAGE] == 1.0
+    add_session(
+        conn,
+        sid(1),
+        [
+            Ev("injected", "bilby crossing"),
+            Ev("agent_message", "bilby crossing"),
+            Ev("tool_result", "bilby crossing", tool="Bash"),
+            Ev("prompt", "bilby crossing"),
+        ],
+    )
+    with store.open_reader(cocomem_home) as reader:
+        # The same text in four kinds: text from another agent ranks below the user's own
+        # words and above tool output.
+        found = store.search(reader, "bilby", scope=Scope())
+        assert [hit.kind for hit in found.hits] == [
+            "prompt",
+            "agent_message",
+            "tool_result",
+            "injected",
+        ]
+        only = store.search(reader, "bilby", scope=Scope(), kinds=["agent_message"])
+        assert [hit.seq for hit in only.hits] == [1]
+        assert f"{sid(1)[:8]}:1  agent_message  " in render.render_search(only)
+        shown = store.read(reader, sid(1), kinds=["agent_message"])
+        assert [event.kind for event in shown.events] == ["agent_message"]
+        assert f"{sid(1)[:8]}:1  agent_message  " in render.render_read(shown)
+
+
 # --- read --------------------------------------------------------------------------------
 
 SECRET = "sk-live-0123456789abcdefghij"
@@ -559,6 +824,45 @@ def test_read_shows_the_record_of_a_codex_command(
             ("command", "pytest -q", True)
         ]
         assert "command  " in render.render_read(result)
+
+
+def test_read_shows_a_failed_result_and_where_its_call_is(
+    cocomem_home: Paths, conn: sqlite3.Connection
+) -> None:
+    add_session(
+        conn,
+        sid(1),
+        [
+            Ev("prompt", "run the tests"),
+            Ev("tool_call", "pytest -q", tool="Bash"),
+            Ev("tool_call", "cat notes.txt", tool="Bash"),
+            Ev("tool_result", "notes", tool="Bash", call_seq=2),
+            Ev("tool_result", "1 failed", tool="Bash", is_error=True, call_seq=1),
+            Ev("tool_result", "no call was recorded", tool="Bash"),
+        ],
+        touches=[Touch(seq=2, path="notes.txt", op="read")],
+    )
+    short = sid(1)[:8]
+    with store.open_reader(cocomem_home) as reader:
+
+        def line(record: int, **options: Any) -> str:
+            text = render.render_read(store.read(reader, sid(1), **options))
+            return next(ln for ln in text.splitlines() if ln.startswith(f"{short}:{record}  "))
+
+        failed = f"{short}:4  tool_result(Bash)  2026-11-28 14:04  turn 0  error"
+        # With the call in the output, the result needs no pointer to it.
+        assert line(4, from_seq=0) == failed
+        assert line(3, from_seq=0) == f"{short}:3  tool_result(Bash)  2026-11-28 14:03  turn 0"
+        # Without it, the line says where the call is.
+        assert line(4, seq=4, around=0) == f"{failed}  call {short}:1"
+        assert line(4, seq=4, around=2) == f"{failed}  call {short}:1"
+        assert line(3, seq=4, around=2).endswith("turn 0")
+        assert line(3, kinds=["tool_result"]).endswith(f"turn 0  call {short}:2")
+        assert line(5, from_seq=5).endswith("turn 0")
+        only = store.read(reader, sid(1), seq=4, around=0)
+        assert (only.events[0].call_seq, only.events[0].call_block) == (1, 0)
+        as_json = json.loads(render.render_read(only, as_json=True))
+        assert as_json["events"][0]["call_seq"] == 1 and as_json["events"][0]["is_error"] is True
 
 
 def parse_read_command(command: str) -> tuple[str, dict[str, Any]]:
@@ -889,6 +1193,32 @@ def test_list_sessions(cocomem_home: Paths, conn: sqlite3.Connection) -> None:
         assert as_json[0]["session_id"] == sid(1)
 
 
+def test_list_sessions_by_who_started_them(cocomem_home: Paths, conn: sqlite3.Connection) -> None:
+    add_session(conn, sid(1), [Ev("prompt", "a")], started_by="user")
+    add_session(conn, sid(2), [Ev("agent_message", "b")], started_by="agent")
+    add_session(conn, sid(3), [Ev("prompt", "c")])
+    with store.open_reader(cocomem_home) as reader:
+
+        def ids(**options: Any) -> list[str]:
+            listed = store.list_sessions(reader, scope=Scope(), **options)
+            return sorted(s.session_id for s in listed)
+
+        assert ids() == [sid(1), sid(2), sid(3)]
+        assert ids(started_by="user") == [sid(1)]
+        assert ids(started_by="agent") == [sid(2)]
+        with pytest.raises(store.BadArgument) as failure:
+            ids(started_by="robot")
+        assert "user, agent" in str(failure.value)
+        as_json = json.loads(
+            render.render_sessions(store.list_sessions(reader, scope=Scope()), as_json=True)
+        )
+        assert {s["session_id"]: s["started_by"] for s in as_json} == {
+            sid(1): "user",
+            sid(2): "agent",
+            sid(3): None,
+        }
+
+
 # --- query -------------------------------------------------------------------------------
 
 
@@ -962,6 +1292,140 @@ def test_query_is_read_only_and_bounded(
 
     assert conn.execute("SELECT count(*) FROM events").fetchone() == (20,)
     assert conn.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+
+
+def test_query_notes_a_filter_that_reads_all_the_text(
+    cocomem_home: Paths, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_session(
+        conn,
+        sid(1),
+        [
+            Ev("prompt", "the merge queue failed"),
+            Ev("tool_call", "git merge main", tool="Bash"),
+            Ev("answer", "it's merged now -> done"),
+        ],
+        title="merge work",
+        touches=[Touch(seq=1, path="src/merge.py")],
+        commands=[Cmd(seq=1, command="git merge main")],
+        links=[Link("acme/merge#1")],
+    )
+    one_session = f"source = 'claude' AND session_id = '{sid(1)}'"
+    with_alias = "SELECT e.seq FROM events e WHERE e.text LIKE '%merge queue%' ORDER BY e.seq"
+    with store.open_reader(cocomem_home) as reader:
+
+        def notes(sql: str) -> list[str]:
+            result = store.run_query(reader, sql)
+            # The statement runs as it was given: the rows are what SQLite gives for it.
+            assert result.rows == [tuple(row) for row in conn.execute(sql).fetchall()], sql
+            return result.notes
+
+        found = store.run_query(reader, with_alias)
+        assert (found.columns, found.rows) == (["seq"], [(0,)])
+        assert found.notes == [
+            "note: this query reads the text of every event with LIKE. To match whole words, "
+            "use the full-text index, which is much faster: JOIN events_fts ON "
+            "events_fts.rowid = e.rowid WHERE events_fts MATCH '\"merge queue\"'. MATCH finds "
+            "whole words and ignores punctuation and case, so it can return more rows; keep "
+            "your LIKE as a second condition when the exact text matters. LIKE alone is only "
+            "needed for a pattern that starts or ends inside a word."
+        ]
+
+        for sql in (
+            "SELECT seq FROM events WHERE text LIKE '%merge%'",
+            "select seq from events where lower(text) like '%merge%'",
+            "SELECT e.seq FROM events AS e WHERE e.kind != 'x' AND e.text NOT LIKE '%merge%'",
+            "SELECT seq FROM events WHERE (text LIKE '%queue%' OR text LIKE '%main%')",
+            "SELECT seq FROM events WHERE text GLOB '*merge*'",
+            "SELECT seq FROM events WHERE instr(text, 'merge') > 0",
+            'SELECT seq FROM "events" WHERE "text" LIKE \'%merge%\'',
+            "SELECT d.seq FROM event_details d WHERE d.text LIKE '%merge%'",
+            "SELECT seq FROM event_details WHERE text LIKE '%merge%' AND kind != 'x'",
+            "SELECT turn FROM turns t WHERE t.prompt LIKE '%merge%' OR t.answer LIKE '%merge%'",
+            "SELECT seq FROM commands WHERE command LIKE '%merge%'",
+            "SELECT e.seq FROM events e, sessions s "
+            "WHERE s.session_id = e.session_id AND e.text LIKE '%merge%'",
+            "SELECT count(*) FROM (SELECT * FROM events) x WHERE x.text LIKE '%merge%'",
+            "WITH x AS (SELECT * FROM events) SELECT seq FROM x WHERE text LIKE '%merge%'",
+            "SELECT kind, count(*) FROM events WHERE text LIKE '%merge%' GROUP BY kind",
+        ):
+            assert len(notes(sql)) == 1, sql
+
+        for sql in (
+            # The full-text index is in use already.
+            "SELECT e.seq FROM events_fts JOIN events e ON e.rowid = events_fts.rowid "
+            "WHERE events_fts MATCH 'merge' AND e.text LIKE '%queue%'",
+            "SELECT rowid FROM events_fts WHERE events_fts MATCH 'merge'",
+            # The column is of a small table.
+            "SELECT session_id FROM sessions WHERE title LIKE '%merge%'",
+            "SELECT s.session_id FROM sessions s JOIN events e ON e.source = s.source "
+            "AND e.session_id = s.session_id WHERE s.title LIKE '%merge%' AND e.seq = 0",
+            "SELECT e.seq FROM events e WHERE e.session_id LIKE '0000%' ORDER BY e.seq",
+            "SELECT ref FROM links WHERE ref LIKE '%merge%'",
+            "SELECT path FROM file_touches WHERE path LIKE '%merge%'",
+            "SELECT seq FROM events WHERE kind LIKE 'tool%' ORDER BY seq",
+            # The rows are found through an index: the text of one session is not much to read.
+            f"SELECT seq FROM events WHERE {one_session} AND text LIKE '%merge%' ORDER BY seq",
+            f"SELECT seq FROM commands WHERE {one_session} AND command LIKE '%merge%'",
+            # The pattern has no word in it, and the full-text index holds words.
+            "SELECT seq FROM events WHERE text LIKE '%->%'",
+            # No filter on text at all.
+            "SELECT seq FROM events WHERE text = 'git merge main'",
+            "SELECT 'text LIKE x' AS words, seq FROM events -- WHERE text LIKE '%merge%'",
+            "SELECT count(*) FROM events",
+        ):
+            assert notes(sql) == [], sql
+
+        # The words of the note come from the pattern, when the statement has it as a string.
+        def suggested(condition: str) -> str:
+            (note,) = notes(f"SELECT seq FROM events WHERE {condition}")
+            return note.split("events_fts MATCH '")[1].split("'. MATCH finds")[0]
+
+        assert suggested("text LIKE '%merge%'") == '"merge"'
+        assert suggested("text LIKE '%merge%main%'") == '"merge" "main"'
+        assert suggested("text LIKE 'git merge%'") == '"git merge"'
+        assert suggested("text GLOB '*merge*'") == '"merge"'
+        assert suggested("instr(text, 'merge queue')") == '"merge queue"'
+        assert suggested("text LIKE '%it''s merged%'") == "\"it''s merged\""
+        assert suggested("text LIKE '%rm -rf%'") == '"rm -rf"'
+        assert suggested("text LIKE '%specs/design.md%'") == '"specs/design.md"'
+        assert suggested("text LIKE '%' || kind || '%'") == '"<the words>"'
+        assert suggested("text LIKE kind") == '"<the words>"'
+        assert suggested(f"text LIKE '%{'merge ' * 40}%'") == '"<the words>"'
+
+        # A statement that cannot run fails as before, and nothing is rewritten or blocked.
+        with pytest.raises(store.QueryFailed):
+            store.run_query(reader, "SELECT seq FROM events WHERE text LIKE")
+        with pytest.raises(store.QueryRefused):
+            store.run_query(reader, "DELETE FROM events WHERE text LIKE '%merge%'")
+        with pytest.raises(store.QueryRefused):
+            store.run_query(reader, f"{with_alias}; SELECT 2")
+        # Stopped at the time limit, the statement's error carries the note.
+        slow = (
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3000) "
+            "SELECT count(*) FROM c a, c b, c d, events e WHERE e.text LIKE '%merge%'"
+        )
+        with pytest.raises(store.QueryRefused) as stopped:
+            store.run_query(reader, slow, timeout_s=0.3)
+        assert "was stopped" in str(stopped.value)
+        assert "\nnote: this query reads the text of every event" in str(stopped.value)
+        assert reader.conn.in_transaction
+
+        # In the text of the result there is no note; in JSON it is in a list of its own.
+        assert "note" not in render.render_query(found)
+        as_json = json.loads(render.render_query(found, as_json=True))
+        assert as_json["rows"] == [[0]] and as_json["notes"] == found.notes
+        plain = store.run_query(reader, "SELECT count(*) AS n FROM events")
+        assert json.loads(render.render_query(plain, as_json=True))["notes"] == []
+
+    # The layer under the CLI and the MCP server keeps the note apart from the result.
+    set_up_without_daemon(cocomem_home, monkeypatch)
+    outcome = ops.query(with_alias, paths=cocomem_home)
+    assert (outcome.code, outcome.notes, outcome.advice) == (ops.EXIT_OK, [], found.notes)
+    assert outcome.text == render.render_query(found)
+    in_json = ops.query(with_alias, as_json=True, paths=cocomem_home)
+    assert in_json.advice == [] and json.loads(in_json.text)["notes"] == found.notes
+    assert ops.query("SELECT count(*) FROM events", paths=cocomem_home).advice == []
 
 
 # --- brief -------------------------------------------------------------------------------
@@ -1168,17 +1632,32 @@ def test_brief_for_a_hook_stays_in_its_budget(
 
 
 def test_describe_matches_schema(cocomem_home: Paths, conn: sqlite3.Connection) -> None:
-    add_session(
-        conn,
-        "3f9a1c2b-aaaa-4222-8333-444444444444",
-        [Ev("prompt", "why did the merge queue remove the pull request")],
-        project_id="github.com/cocoindex-io/cocoindex",
-        touches=[Touch(seq=0, path="src/app.py")],
-        commands=[Cmd(seq=0, command="pytest -q", ok=False)],
-        links=[Link("owner/repo#123")],
-    )
     text = store.describe()
     assert text == schema.describe_text()
+    assert 6 <= len(schema.EXAMPLE_QUERIES) <= 8
+
+    # Every example runs on a store with no session, and none of them reads all the text.
+    with store.open_reader(cocomem_home) as reader:
+        for _title, sql in schema.EXAMPLE_QUERIES:
+            assert sql in text
+            empty = store.run_query(reader, sql)
+            assert empty.columns and empty.notes == [], sql
+
+    session = "3f9a1c2b-aaaa-4222-8333-444444444444"
+    add_session(
+        conn,
+        session,
+        [
+            Ev("prompt", "why did the merge queue remove the pull request"),
+            Ev("answer", "the timeout of the merge group was too short", seq=120),
+            Ev("tool_call", "pytest -q", tool="Bash", seq=130),
+            Ev("tool_result", "1 failed, 3 passed", tool="Bash", seq=131, call_seq=130),
+        ],
+        project_id="github.com/cocoindex-io/cocoindex",
+        touches=[Touch(seq=0, path="src/app.py")],
+        commands=[Cmd(seq=130, command="pytest -q", ok=False)],
+        links=[Link("owner/repo#123")],
+    )
 
     # "meta" holds the schema version and the store id; it is not part of what is described.
     internal = {"meta"}
@@ -1199,16 +1678,44 @@ def test_describe_matches_schema(cocomem_home: Paths, conn: sqlite3.Connection) 
             assert re.search(rf"\b{column[1]}\b", section), f"{name}.{column[1]}"
         described += 1
     assert described == len(schema.TABLES) + len(schema.VIEWS) + 1
+    assert "VIEW event_details " in text
     for kind in model.EVENT_KINDS:
         assert f"\n  {kind} " in text
 
+    # What an agent needs before it writes SQL comes before the tables.
+    how, limits, tables = (text.index(mark) for mark in ("HOW TO QUERY", "LIMITS", "TABLE "))
+    assert how < limits < tables
+    guide = text[how:tables]
+    for needed in (
+        "event_details",
+        "JOIN events e ON e.rowid = events_fts.rowid",
+        "JOIN event_details d ON d.event_rowid = events_fts.rowid",
+        "LIKE '7bc80254%'",
+        "ts >= '2026-12-01'",
+        "via = 'shell'",
+        "| tail",
+        "truncated = 1",
+        "--raw",
+        "started_by is NULL",
+        "Old Codex sessions record no commands",
+    ):
+        assert needed in guide, needed
+
+    # On a store that has what the examples ask for, each of them finds it.
     with store.open_reader(cocomem_home) as reader:
-        assert len(schema.EXAMPLE_QUERIES) == 6
-        for _title, sql in schema.EXAMPLE_QUERIES:
-            assert sql in text
-            result = store.run_query(reader, sql)
-            assert result.columns
-            assert len(result.rows) == 1, sql
+        found = {title: store.run_query(reader, sql) for title, sql in schema.EXAMPLE_QUERIES}
+    for title, result in found.items():
+        assert len(result.rows) == 1 and result.notes == [], title
+    by_title = {title.split(":")[0]: result.rows[0] for title, result in found.items()}
+    assert by_title["What a command printed"] == (
+        session,
+        130,
+        "pytest -q",
+        0,
+        "1 failed, 3 passed",
+    )
+    assert by_title["Did it happen in this range? Count the rows"] == (1, 1)
+    assert by_title["Text inside one session and a range of its records"][0] == 120
 
 
 # --- text of a session stays data --------------------------------------------------------

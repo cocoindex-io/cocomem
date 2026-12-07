@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any, Protocol
 
-from cocomem.model import RawSession
+from cocomem.model import KIND_AGENT_MESSAGE, KIND_INJECTED, RawSession
 
 
 class Adapter(Protocol):
@@ -150,3 +150,75 @@ def read_raw_lines(data: bytes, first: int, last: int) -> list[tuple[int, str]]:
         pos = end + 1
         seq += 1
     return out
+
+
+# --- text in the user role ---------------------------------------------------------------
+# The harness often puts its own text in front of what the user typed, in the same string.
+
+_OPEN_TAG_RE = re.compile(r"<([A-Za-z][\w-]*)(?:\s[^<>]*)?>")
+_BLANK_LINE_RE = re.compile(r"\n[ \t\r]*\n")
+_REFERENCED_SESSION_HEADER = "[Referenced session:"
+_SESSION_MESSAGE_HEADER = "[Message from session:"
+_INTERRUPT_NOTE = "[Request interrupted by"
+
+
+@dataclass(frozen=True)
+class Wrapper:
+    """One piece of harness text at the start of a user-role text."""
+
+    tag: str | None  # None for a "[Referenced session: ...]" header
+    content: str  # the text between the tags; the whole header for a header
+    raw: str  # the piece as it is in the log
+
+
+def split_harness_prefix(text: str, tags: frozenset[str]) -> tuple[list[Wrapper], str, str]:
+    """Split a user-role text into the harness wrappers at its start and the rest.
+
+    A wrapper is a closed block ``<tag ...>...</tag>`` whose tag is in ``tags``, or a
+    paragraph that starts with ``[Referenced session:``, which ends at the first blank
+    line. Wrappers are taken one after another until the text starts with something else,
+    so a tag that is not in ``tags``, or one with no closing tag, stays in the rest.
+
+    Returns the wrappers, the text they cover, and the rest. With no wrapper the rest is
+    ``text`` unchanged; otherwise both texts are stripped of surrounding white space.
+    """
+    wrappers: list[Wrapper] = []
+    pos = 0
+    while True:
+        start = len(text) - len(text[pos:].lstrip())
+        end: int | None = None
+        match = _OPEN_TAG_RE.match(text, start)
+        if match is not None and match.group(1) in tags:
+            closing = f"</{match.group(1)}>"
+            close_at = text.find(closing, match.end())
+            if close_at >= 0:
+                end = close_at + len(closing)
+                wrappers.append(
+                    Wrapper(match.group(1), text[match.end() : close_at], text[start:end])
+                )
+        elif text.startswith(_REFERENCED_SESSION_HEADER, start):
+            blank = _BLANK_LINE_RE.search(text, start)
+            end = blank.start() if blank is not None else len(text)
+            header = text[start:end]
+            wrappers.append(Wrapper(None, header, header))
+        if end is None:
+            break
+        pos = end
+    if not wrappers:
+        return [], "", text
+    return wrappers, text[:pos].strip(), text[pos:].strip()
+
+
+def typed_text_kind(text: str, typed_kind: str) -> str:
+    """The kind of a user-role text that no harness wrapper starts.
+
+    ``typed_kind`` is the kind of text the sender of the session typed: a prompt, or a
+    task in a session another agent started. A text that starts with a tag or a bracket
+    the harness is not known to write is taken as typed.
+    """
+    start = text.lstrip()
+    if start.startswith(_SESSION_MESSAGE_HEADER):
+        return KIND_AGENT_MESSAGE
+    if start.startswith(_INTERRUPT_NOTE):
+        return KIND_INJECTED
+    return typed_kind

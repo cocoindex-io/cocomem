@@ -217,7 +217,8 @@ def claude_user(
 
     ``content`` is the text, or a list of content blocks (a ``str`` in the list is a text
     block). ``origin`` is the origin kind; None leaves the field out, as in older records.
-    ``flags`` are top-level fields: ``isMeta=True``, ``isCompactSummary=True``.
+    ``flags`` are top-level fields: ``isMeta=True``, ``isCompactSummary=True``,
+    ``promptSource="typed"``.
     In a subagent transcript, pass ``agent_id`` and the parent's ``session_id``.
     """
     if isinstance(content, list):
@@ -273,6 +274,23 @@ def claude_assistant(
     )
 
 
+def claude_slash_command(name: str, args: str | None = None) -> str:
+    """The text of a ``user`` record for a slash command the user typed: ``/name args``."""
+    text = f"<command-name>/{name}</command-name>\n<command-message>{name}</command-message>"
+    if args is not None:
+        text += f"\n<command-args>{args}</command-args>"
+    return text
+
+
+def claude_bash_edit_diff(files: Iterable[str], changed_files: Iterable[str] = ()) -> Record:
+    """The ``bashEditDiff`` of a Bash result: the files the command changed."""
+    return {
+        "files": [{"filePath": path, "hunks": []} for path in files],
+        "moreFiles": 0,
+        "changedFiles": list(changed_files),
+    }
+
+
 def claude_tool_result(
     tool_use_id: str,
     content: str | list[Record | str],
@@ -283,11 +301,13 @@ def claude_tool_result(
     branch: str = DEFAULT_BRANCH,
     session_id: str = CLAUDE_SESSION_ID,
     agent_id: str | None = None,
+    bash_edit_diff: Record | None = None,
 ) -> Record:
     """A ``user`` record that holds one tool result.
 
     ``content`` is the output text or a list of blocks. ``is_error`` None leaves the field
-    out, as about a quarter of real results do.
+    out, as about a quarter of real results do. ``bash_edit_diff`` is what
+    ``claude_bash_edit_diff`` returns, for the result of a Bash call that changed files.
     """
     if isinstance(content, list):
         content = [claude_text(item) if isinstance(item, str) else item for item in content]
@@ -299,6 +319,8 @@ def claude_tool_result(
         "message": {"role": "user", "content": [block]},
         "toolUseResult": {"stdout": text, "stderr": "", "interrupted": False},
     }
+    if bash_edit_diff is not None:
+        fields["toolUseResult"]["bashEditDiff"] = bash_edit_diff
     return _claude_common(
         "user",
         ts=ts,
@@ -376,7 +398,10 @@ def codex_session_meta(
     parent_thread_id: str | None = None,
     **fields: Any,
 ) -> Record:
-    """The ``session_meta`` header. ``git`` is left out when there is no branch and no URL."""
+    """The ``session_meta`` header. ``git`` is left out when there is no branch and no URL.
+
+    ``fields`` are other payload fields: ``thread_source="user"``, ``agent_nickname="scout"``.
+    """
     payload: Record = {
         "id": session_id,
         "timestamp": ts,
@@ -414,6 +439,24 @@ def codex_message(role: str, text: str | list[str], *, ts: str = DEFAULT_TS) -> 
     content_type = "output_text" if role == "assistant" else "input_text"
     content = [{"type": content_type, "text": t} for t in texts]
     return codex_response_item("message", ts=ts, role=role, content=content)
+
+
+def codex_agent_message(
+    author: str,
+    recipient: str,
+    text: str | list[str],
+    *,
+    encrypted: bool = False,
+    ts: str = DEFAULT_TS,
+) -> Record:
+    """A message one agent sent to another. ``encrypted`` adds an item with no visible text."""
+    texts = [text] if isinstance(text, str) else text
+    content: list[Record] = [{"type": "input_text", "text": t} for t in texts]
+    if encrypted:
+        content.append({"type": "encrypted_content", "encrypted_content": "ZW5jcnlwdGVk"})
+    return codex_response_item(
+        "agent_message", ts=ts, author=author, recipient=recipient, content=content
+    )
 
 
 def codex_reasoning(*summaries: str, ts: str = DEFAULT_TS) -> Record:
@@ -499,16 +542,19 @@ def codex_command(
     return codex_event("item_completed", ts=ts, item=item)
 
 
-def codex_file_change(changes: Mapping[str, str], *, ts: str = DEFAULT_TS) -> Record:
+def codex_file_change(
+    changes: Mapping[str, str], *, status: str = "completed", ts: str = DEFAULT_TS
+) -> Record:
     """An ``item_completed`` event of type ``FileChange``.
 
     ``changes`` maps an absolute path to its change type: ``add``, ``update`` or ``delete``.
+    ``status`` is ``completed`` when the change was applied.
     """
     item = {
         "type": "FileChange",
         "id": f"patch-{stable_id(changes, ts)[:12]}",
         "changes": {path: {"type": change_type} for path, change_type in changes.items()},
-        "status": "completed",
+        "status": status,
         "stdout": "",
         "stderr": "",
     }
@@ -608,7 +654,8 @@ CODEX_REPO_URL = "https://github.com/acme/parser.git"
 
 
 def sample_claude_main() -> list[Record | str]:
-    """A main Claude Code session: two prompts, every kind of record the adapter treats."""
+    """A main Claude Code session: two prompts and a slash command, with every kind of
+    record the adapter treats."""
     clock = Clock("2026-01-02T10:00:00")
     retry_py = f"{DEFAULT_CWD}/src/queue/retry.py"
     first_prompt = claude_user(
@@ -683,11 +730,7 @@ def sample_claude_main() -> list[Record | str]:
             "The test was flaky because the backoff had no upper bound. It is capped now.",
             ts=clock(),
         ),
-        claude_user(
-            "<command-name>/compact</command-name>\n<command-message>compact</command-message>",
-            origin=None,
-            ts=clock(),
-        ),
+        claude_user(claude_slash_command("compact"), origin=None, ts=clock()),
         claude_record("system", subtype="compact_boundary", timestamp=clock()),
         claude_user(
             "Summary of the conversation so far: the retry backoff was capped and the tests pass.",
@@ -695,7 +738,11 @@ def sample_claude_main() -> list[Record | str]:
             isCompactSummary=True,
             ts=clock(),
         ),
-        claude_user("Add a changelog entry and commit the fix.", ts=clock()),
+        claude_user(
+            "<system-reminder>\nThe user opened CHANGELOG.md.\n</system-reminder>\n"
+            "Add a changelog entry and commit the fix.",
+            ts=clock(),
+        ),
         claude_assistant(
             [
                 claude_thinking(""),
@@ -767,7 +814,9 @@ def sample_codex() -> list[Record | str]:
     clock = Clock("2026-01-02T11:00:00")
     script = 'const out = await run("cargo test -p lexer");\nprint(out);'
     return [
-        codex_session_meta(cwd=CODEX_CWD, repo_url=CODEX_REPO_URL, ts=clock()),
+        codex_session_meta(
+            cwd=CODEX_CWD, repo_url=CODEX_REPO_URL, thread_source="user", ts=clock()
+        ),
         codex_turn_context(cwd=CODEX_CWD, ts=clock()),
         codex_message("developer", "You are a coding agent.", ts=clock()),
         codex_message(

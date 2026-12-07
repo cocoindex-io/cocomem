@@ -15,7 +15,7 @@ Reference for the adapters in [design.md](design.md), section 4. It records the 
 | `user`, `assistant` | Events |
 | `custom-title` `{customTitle, sessionId}` | Session title (wins over `ai-title`) |
 | `ai-title` `{aiTitle, sessionId}` | Session title |
-| `pr-link` `{prNumber: int, prUrl, prRepository, timestamp, sessionId}` | A `link` event and a link of kind `pr` |
+| `pr-link` `{prNumber: int, prUrl, prRepository, timestamp, sessionId}` | A `link` event and a link of kind `pr`. The same record repeats many times in one file; only the first one of each pull request gives an event |
 | `agent-name` `{agentName, sessionId}` | `sessions.agent_name` |
 | `system` (subtypes `compact_boundary`, `stop_hook_summary`, `informational`, `api_error`, `local_command`, `turn_duration`) | Not used |
 | `attachment` (about 40 subtypes in `attachment.type`, such as `hook_success`, `total_tokens_reminder`, `skill_listing`, `instructions`) | Not used |
@@ -44,11 +44,29 @@ Flags on a `user` record that decide the event kind:
 |---|---|
 | `isCompactSummary: true` | The summary written by context compaction |
 | `isMeta: true` | Written by the harness |
-| `origin: {kind}` | `human` for typed input. Other kinds seen: `task-notification`, `peer`, `coordinator`. Older records have no `origin` |
-| Text starts with `<` | Harness wrappers: `<system-reminder>`, `<task-notification>`, `<command-name>`, `<command-message>`, `<local-command-stdout>`, `<local-command-caveat>` |
-| Text starts with `[` | Harness notes: `[Request interrupted by user]`, `[Referenced session: ...]`, `[Image: ...]`, `[SYSTEM NOTIFICATION ...]` |
+| `origin: {kind}` | `human` for typed input. `peer` for a message from another agent. Other kinds seen: `task-notification`, `coordinator`. Older records have no `origin`, and neither has a message that came through the SDK |
+| `promptSource` | `typed` for typed input, `system` for text the harness sent. It may be absent |
 
-A `user` record with tool results also has `toolUseResult`, a structured copy of the result (for `Bash`: `{stdout, stderr, interrupted, isImage, noOutputExpected}`; for `Edit`: `{filePath, oldString, newString, originalFile, structuredPatch, ...}`). cocomem reads the `tool_result` block, not this copy.
+**Text of a `user` record.** When the fields above do not decide, the text does. The harness often puts its own text in front of what the user typed, in the same string. So only the start of the text is harness text:
+
+- A closed block `<tag ...>...</tag>` at the start, when the tag is one the harness writes: `system-reminder`, `ide_opened_file`, `ide_selection`, `command-name`, `command-message`, `command-args`, `local-command-stdout`, `local-command-stderr`, `local-command-caveat`, `task-notification`, `side-sessions-event`, `ci-monitor-event`, `create-pr-command`. Several can follow one another.
+- A paragraph at the start that begins with `[Referenced session:`. It ends at the first blank line. Several can follow one another.
+
+What follows these is the user's text, with three exceptions:
+
+| The rest of the text | Meaning |
+|---|---|
+| Empty | The record holds only harness text |
+| Starts with `[Message from session:` | A message another session sent |
+| Starts with `[Request interrupted by` | A note of the harness |
+
+Any other tag, and any other text in brackets (`[Image: ...]`, for example), is text the user typed.
+
+**Slash commands.** A command the user typed is stored as wrappers with no text after them: `<command-name>/name</command-name>`, `<command-message>name</command-message>` and, when the command has arguments, `<command-args>args</command-args>`. cocomem stores the command as the prompt `/name args`.
+
+A `user` record with tool results also has `toolUseResult`, a structured copy of the result (for `Bash`: `{stdout, stderr, interrupted, isImage, noOutputExpected}`; for `Edit`: `{filePath, oldString, newString, originalFile, structuredPatch, ...}`). cocomem reads the `tool_result` block, not this copy, with one exception: for a `Bash` call that changed files, `toolUseResult` may have `bashEditDiff: {files: [{filePath, hunks: [...]}], moreFiles: int, changedFiles: [str]}`. The changed files are the union of `files[].filePath` and `changedFiles`. This is the only record of a file that a shell command edited.
+
+**Who started a session.** A subagent transcript is started by an agent. For a main session, the first record that holds a prompt says that the user started it when it has `origin.kind == "human"` or `promptSource == "typed"`. Without either, the log does not say.
 
 **Tool inputs used for extraction.**
 
@@ -71,7 +89,7 @@ A `user` record with tool results also has `toolUseResult`, a structured copy of
 
 | Type | Payload fields used |
 |---|---|
-| `session_meta` | `id`, `timestamp`, `cwd`, `git?: {branch, commit_hash, repository_url}`, `parent_thread_id?`, `forked_from_id?`, `agent_nickname?`, `originator`, `cli_version` |
+| `session_meta` | `id`, `timestamp`, `cwd`, `git?: {branch, commit_hash, repository_url}`, `parent_thread_id?`, `forked_from_id?`, `agent_nickname?`, `thread_source?`, `originator`, `cli_version` |
 | `turn_context` | `cwd`, `model` |
 | `response_item` / `message` | `role` (`user`, `assistant`, `developer`), `content: [{type: "input_text" \| "output_text", text}]` |
 | `response_item` / `reasoning` | `summary: [{type, text}]` (often empty); `encrypted_content` is opaque |
@@ -79,17 +97,19 @@ A `user` record with tool results also has `toolUseResult`, a structured copy of
 | `response_item` / `function_call_output` | `call_id`, `output: str \| [{type, text}]` |
 | `response_item` / `custom_tool_call` | `name` (for example `exec`), `input` (a string), `call_id` |
 | `response_item` / `custom_tool_call_output` | `call_id`, `output: str \| [{type, text}]` |
-| `response_item` / `agent_message` | `author`, `recipient`, `content: [{type, text} \| {type, encrypted_content}]` |
+| `response_item` / `agent_message` | `author: str`, `recipient: str`, `content: [{type: "input_text", text} \| {type: "encrypted_content", ...}]`. A message one agent sent to another. Only the `input_text` items are readable |
 | `event_msg` / `item_completed` | `item`, with `item.type` one of `CommandExecution`, `FileChange`, `McpToolCall`, `UserMessage`, `AgentMessage`, `Reasoning`, `Extension`, `SubAgentActivity`, `WebSearch`, `ContextCompaction`. See below. Mid-2026 files have no `CommandExecution` items, so those sessions give no `commands` rows |
 | `event_msg` / `task_started`, `task_complete`, `turn_aborted`, `token_count`, `thread_settings_applied` | Not used. `task_complete.last_agent_message` repeats the final assistant message |
 | `compacted` | `message`: the summary that replaced earlier turns in the model's context. Also `replacement_history`, `window_number`. Seen in mid-2026 files |
 | `token_usage_record`, `world_state`, `inter_agent_communication_metadata`, `response_item` / `additional_tools`, `response_item` / `configuration_update`, `response_item` / `tool_search_call`, `response_item` / `tool_search_output` | Known, not used |
 
-**User messages.** A `message` with role `user` is typed input unless its text starts with `<` (`<environment_context>`, tool descriptions) or `[`. Role `developer` is harness text and is skipped.
+**User messages.** A `message` with role `user` holds typed input, with harness text in front of it in some records. The rule is the one of Claude Code: closed blocks at the start with a tag the harness writes, and `[Referenced session:` paragraphs, are harness text, and the rest is the user's. The tags are `environment_context`, `recommended_plugins`, `skill`, `guardian_tool_descriptions`, `turn_aborted`, `subagent_notification`, `user_instructions`. A rest that starts with `[Message from session:` is a message another session sent. Role `developer` is harness text and is skipped.
+
+**Who started a thread.** `session_meta.thread_source` is `user` for a thread the user started. A thread with `parent_thread_id`, or with `thread_source` `subagent` or `guardian_review`, was started by an agent. A header may have no `thread_source`; then the log does not say.
 
 **Completion items.** `event_msg` / `item_completed` records repeat what happened in a structured form. cocomem uses two types:
 
 - `CommandExecution`: `{id, process_id, command: [str], cwd, parsed_cmd: [...], source, status: "completed" | "failed", aggregated_output, exit_code: int, duration}`. In the sample, `command` is always three elements: a shell path, `-lc` (rarely `-c`), and the command text. `id` starts with `exec-`.
-- `FileChange`: `{id, changes: {<absolute path>: {type, content?, ...}}, status, stdout, stderr}`. `type` is `add` for a new file.
+- `FileChange`: `{id, changes: {<absolute path>: {type, content?, ...}}, status, stdout, stderr}`. `type` is `add` for a new file, `update` for a changed one and `delete` for a removed one. `status` is `completed` when the change was applied; any other value means it was not.
 
 **No link between tool calls and completion items.** In the sample, no `CommandExecution` id equals a `call_id` of a tool call. The `exec` tool's `input` is a multi-line script, not one command. So cocomem takes commands and file changes from the completion items, as events of kind `command` and `file_change`, and does not pair them with tool calls.
