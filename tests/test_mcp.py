@@ -1,0 +1,241 @@
+"""The MCP server, driven by a real MCP client over stdio."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sqlite3
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.server.mcpserver.exceptions import ToolError
+
+import builders
+from cocomem import mcp_server, schema
+from cocomem.daemon import client
+from cocomem.paths import Paths
+from cocomem.settings import Settings, save_settings
+from store_builder import Ev, add_session, create_store
+
+TOOLS = {"search", "read", "sessions", "query", "describe", "brief"}
+
+
+def _text(result: object) -> str:
+    return "\n".join(getattr(c, "text", "") for c in getattr(result, "content", []))
+
+
+def _server() -> StdioServerParameters:
+    return StdioServerParameters(
+        command=sys.executable, args=["-m", "cocomem", "mcp"], env=dict(os.environ)
+    )
+
+
+async def test_tools_before_setup(cocomem_home: Paths) -> None:
+    async with stdio_client(_server()) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        tools = {t.name for t in (await session.list_tools()).tools}
+        assert tools == TOOLS
+        result = await session.call_tool("search", {"query": "anything"})
+        assert result.is_error
+        assert "cocomem is not set up. Run: cocomem init" in _text(result)
+        described = await session.call_tool("describe", {})
+        assert not described.is_error and "TABLE events" in _text(described)
+
+
+@pytest.mark.daemon
+async def test_tools_return_what_the_commands_print(cocomem_home: Paths) -> None:
+    import subprocess
+
+    home = Path(os.environ["HOME"])
+    builders.write_jsonl(builders.codex_session_path(home / ".codex"), builders.sample_codex())
+    init = subprocess.run(
+        [sys.executable, "-m", "cocomem", "init", "--yes"], capture_output=True, text=True
+    )
+    assert init.returncode == 0, init.stderr
+    try:
+        async with stdio_client(_server()) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            found = await session.call_tool("search", {"query": "lexer", "all_projects": True})
+            assert not found.is_error
+            cli = subprocess.run(
+                [sys.executable, "-m", "cocomem", "search", "--all", "lexer"],
+                capture_output=True,
+                text=True,
+            )
+            assert _text(found).strip() == cli.stdout.strip()
+            address = _text(found).split()[0]
+            shown = await session.call_tool("read", {"session": address})
+            assert not shown.is_error and "lexer" in _text(shown)
+            listed = await session.call_tool("sessions", {"all_projects": True})
+            assert not listed.is_error and address.split(":")[0] in _text(listed)
+            rows = await session.call_tool("query", {"sql": "select count(*) from sessions"})
+            assert not rows.is_error and "1" in _text(rows)
+            refused = await session.call_tool("query", {"sql": "delete from events"})
+            assert refused.is_error
+            brief = await session.call_tool("brief", {})
+            assert not brief.is_error
+    finally:
+        client.stop_running_daemon(cocomem_home)
+
+
+# --- the tools, called in this process, over a store built by hand ---------------------------
+
+SESSION = "3f9a1c2b-aaaa-4222-8333-444444444444"
+
+
+def _call(name: str, arguments: dict[str, Any]) -> str:
+    """The text a tool returns. A tool that fails raises ToolError with its message."""
+
+    async def call() -> str:
+        return _text(await mcp_server.create_server().call_tool(name, arguments))
+
+    return asyncio.run(call())
+
+
+@pytest.fixture
+def indexed(cocomem_home: Paths, monkeypatch: pytest.MonkeyPatch) -> Iterator[sqlite3.Connection]:
+    """A store with one session, set up, and no daemon to wait for."""
+    conn = create_store(cocomem_home)
+    add_session(conn, SESSION, [Ev("prompt", "alpha beta"), Ev("answer", "alpha only")])
+    save_settings(cocomem_home, Settings())
+    monkeypatch.setenv("COCOMEM_NO_DAEMON", "1")
+    yield conn
+    conn.close()
+
+
+def test_search_tool_takes_fts_syntax(indexed: sqlite3.Connection) -> None:
+    async def search_tool() -> Any:
+        return next(t for t in await mcp_server.create_server().list_tools() if t.name == "search")
+
+    tool = asyncio.run(search_tool())
+    assert tool.input_schema["properties"]["fts"]["type"] == "boolean"
+    assert tool.input_schema["properties"]["fts"]["default"] is False
+    assert "fts" in (tool.description or "") and "FTS5" in (tool.description or "")
+
+    # As plain words, NOT is a word that no event has, so the search is widened to any word.
+    query = {"query": "alpha NOT beta", "all_projects": True}
+    plain = _call("search", query)
+    assert "widened" in plain and ":0  prompt" in plain and ":1  answer" in plain
+    assert _call("search", {**query, "fts": False}) == plain
+    # As FTS5 syntax, it leaves out the event that has "beta".
+    with_syntax = _call("search", {**query, "fts": True})
+    assert ":1  answer" in with_syntax
+    assert ":0  prompt" not in with_syntax and "widened" not in with_syntax
+
+    with pytest.raises(ToolError) as failure:
+        _call("search", {"query": "alpha AND (", "all_projects": True, "fts": True})
+    assert "not valid FTS5 syntax" in str(failure.value)
+    # Without the switch the same text is plain words, and no part of it is syntax.
+    assert ":0  prompt" in _call("search", {"query": "alpha AND (", "all_projects": True})
+
+
+def test_arguments_that_cannot_be_used_are_tool_errors(indexed: sqlite3.Connection) -> None:
+    everywhere = {"all_projects": True}
+    cases: list[tuple[str, dict[str, Any], str]] = [
+        ("sessions", {**everywhere, "since": "99999999999999d"}, "out of range"),
+        ("sessions", {**everywhere, "until": "9999-12-31"}, "out of range"),
+        ("sessions", {**everywhere, "limit": 10**30}, "must be between"),
+        ("search", {**everywhere, "query": "alpha", "since": "99999999999999d"}, "out of range"),
+        ("search", {**everywhere, "query": "alpha", "limit": 10**30}, "must be between"),
+        ("search", {"query": "alpha", "project": "no/such"}, "No project matches"),
+        ("sessions", {"project": "no/such"}, "No project matches"),
+        ("brief", {"project": "no/such"}, "No project matches"),
+        ("read", {"session": SESSION, "turn": 0, "from_seq": 0}, "cannot be combined"),
+        ("read", {"session": SESSION, "raw": True, "kinds": "prompt"}, "--raw"),
+        ("read", {"session": SESSION, "from_seq": 10**30}, "must be between"),
+        ("query", {"sql": "select 1", "limit": -1}, "at least 1"),
+        ("query", {"sql": "select hex(zeroblob(300000000))"}, "larger than 1,000,000 bytes"),
+    ]
+    for name, arguments, expected in cases:
+        with pytest.raises(ToolError) as failure:
+            _call(name, arguments)
+        assert expected in str(failure.value), (name, arguments)
+    # The server still answers after each of them.
+    assert SESSION[:8] in _call("sessions", everywhere)
+    assert "1" in _call("query", {"sql": "select count(*) from sessions", "limit": 10**30})
+
+
+def test_tool_error_names_the_cause_of_an_unavailable_store(indexed: sqlite3.Connection) -> None:
+    for (name,) in indexed.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'"):
+        indexed.execute(f'DROP TRIGGER "{name}"')
+    indexed.execute(f"DROP TABLE {schema.FTS_TABLE}")
+    with pytest.raises(ToolError) as failure:
+        _call("search", {"query": "alpha", "all_projects": True})
+    message = str(failure.value)
+    assert "The index is being rebuilt. Try again in a minute." in message
+    assert "note: no such table: events_fts" in message
+    assert SESSION[:8] in _call("sessions", {"all_projects": True})
+
+
+# --- the heartbeat task ----------------------------------------------------------------------
+
+
+async def test_stopping_a_task_waits_until_it_has_ended() -> None:
+    ended: list[str] = []
+
+    async def beat() -> None:
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            await asyncio.sleep(0)  # an ending that needs another turn of the loop
+            ended.append("beat")
+
+    task = asyncio.ensure_future(beat())
+    await asyncio.sleep(0)
+    await mcp_server._stop_task(task)
+    assert task.cancelled() and ended == ["beat"]
+
+    # A task that has ended by itself needs nothing.
+    async def nothing() -> None:
+        return None
+
+    done = asyncio.ensure_future(nothing())
+    await done
+    await mcp_server._stop_task(done)
+
+
+async def test_stopping_a_task_absorbs_only_its_own_cancellation() -> None:
+    async def beat() -> None:
+        await asyncio.sleep(3600)
+
+    async def fail() -> None:
+        raise RuntimeError("the heartbeat broke")
+
+    # An error the task had raised is not hidden.
+    failed = asyncio.ensure_future(fail())
+    await asyncio.sleep(0)
+    with pytest.raises(RuntimeError, match="the heartbeat broke"):
+        await mcp_server._stop_task(failed)
+
+    # When the owner is cancelled while it stops the task, the owner still ends as cancelled.
+    stopping = asyncio.Event()
+
+    async def slow_beat() -> None:
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            stopping.set()
+            await asyncio.sleep(3600)  # an ending that would not finish by itself
+
+    async def owner() -> None:
+        task = asyncio.ensure_future(slow_beat())
+        await asyncio.sleep(0)
+        await mcp_server._stop_task(task)
+
+    owning = asyncio.ensure_future(owner())
+    await stopping.wait()
+    owning.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await owning
+
+    # The usual case: the owner goes on after the stop.
+    async def calm_owner() -> str:
+        await mcp_server._stop_task(asyncio.ensure_future(beat()))
+        return "went on"
+
+    assert await calm_owner() == "went on"
