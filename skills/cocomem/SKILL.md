@@ -42,6 +42,7 @@ cocomem search flaky --since 30d --count --by session           # exact counts
 ```
 
 - The default order is by relevance, over the best 1,000 matches. `--sort newest` or `--sort oldest` lists every match in time order; page with `--offset`.
+- When more events match than are shown, the last line says how many and gives the command for the next page: `Hits 1-10 of 48. Next page: cocomem search deploy --offset 10`. Without that line, there is no next page.
 - `--count` prints the exact number of matching events. `--by session|kind|day|project` counts each group.
 - Kinds: `prompt`, `task`, `answer`, `thinking`, `tool_call`, `tool_result`, `command`, `file_change`, `link`, `summary`, `injected`, `agent_message`.
 
@@ -55,9 +56,10 @@ cocomem read 3f9a1c2b:212 --around 10
 cocomem read 3f9a1c2b --turn 4         # one whole turn
 cocomem read 3f9a1c2b --from 200 --to 260
 cocomem read 3f9a1c2b:212 --raw        # the original log lines, complete
+cocomem read 3f9a1c2b --turns-from 40  # the list of turns, from turn 40
 ```
 
-When the output is cut, its last line is the command that continues. Run that command to go on.
+When the output is cut, its last line is the command that continues. Run that command to go on. A long session's list of turns is cut too: its last line gives the number of turns, so you can go straight to the latest with `--turns-from`.
 
 ### query
 

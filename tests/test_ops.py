@@ -54,7 +54,10 @@ def test_search_options_reach_the_store(
     assert seqs(search(sort="newest")) == [5, 4, 3, 2, 1, 0]
     paged = search(sort="oldest", limit=2, offset=2)
     assert seqs(paged) == [2, 3]
-    assert paged.text.splitlines()[-1] == "Hits 3-4 of 6, oldest first. Next page: --offset 4"
+    assert paged.text.splitlines()[-1] == (
+        "Hits 3-4 of 6, oldest first. "
+        "Next page: cocomem search dingo --all --sort oldest -n 2 --offset 4"
+    )
     assert seqs(search(sort="oldest", session=session, from_seq=2, to_seq=3)) == [2, 3]
     assert search(count=True).text == "6 events match."
     assert search(count=True, session=session, to_seq=1).text == "2 events match."

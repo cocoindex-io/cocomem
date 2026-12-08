@@ -69,7 +69,7 @@ KIND_WEIGHTS: dict[str, float] = {
     model.KIND_INJECTED: 0.3,
 }
 
-# What one event or raw line adds to the output besides its text: the line that labels it.
+# What one event, raw line or turn adds to the output besides its text: the rest of its line.
 _ITEM_OVERHEAD = 60
 
 _BRIEF_RECENT_SESSIONS = 8
@@ -496,6 +496,8 @@ class SearchResult:
     count_by: str | None = None
     groups: list[SearchGroup] | None = None  # at most ``limit`` of them
     n_groups: int | None = None  # how many groups there are in all
+    # The exact command that prints the next page of hits; None when no hit was left out.
+    continuation: str | None = None
 
 
 _QUERY_PART = re.compile(r'"([^"]*)"(\*?)|(\S+)')
@@ -601,6 +603,64 @@ _COUNT_GROUPS: dict[str, tuple[str, str, str]] = {
     "project": ("s.project_id", "s.project_id AS grp", "n DESC, s.project_id"),
 }
 COUNT_BY = tuple(_COUNT_GROUPS)
+
+
+def search_command(
+    query: str,
+    *,
+    scope: Scope,
+    session: str | None = None,
+    from_seq: int | None = None,
+    to_seq: int | None = None,
+    kinds: Sequence[str] = (),
+    since: str | None = None,
+    until: str | None = None,
+    file: str | None = None,
+    tool: str | None = None,
+    sort: str = SORT_RANK,
+    limit: int = DEFAULT_SEARCH_HITS,
+    offset: int = 0,
+    fts_syntax: bool = False,
+) -> str:
+    """A ``cocomem search`` command line, quoted for a shell, that runs the search of ``scope``.
+
+    The query is one argument; the command joins its words with spaces, so that is the same
+    query. A scope of the current directory's project needs no flag: the command is run
+    there too. A session names its project, so it needs none either.
+    """
+    parts: list[str] = []
+    if session is not None:
+        parts += ["--session", session]
+    elif scope.project is None:
+        parts.append("--all")
+    elif scope.project_given:
+        parts += ["--project", scope.project]
+    for flag, number in (("--from", from_seq), ("--to", to_seq)):
+        if number is not None:
+            parts += [flag, str(number)]
+    if kinds:
+        parts += ["--kind", ",".join(kinds)]
+    for flag, value in (
+        ("--since", since),
+        ("--until", until),
+        ("--file", file),
+        ("--tool", tool),
+        ("--source", scope.source),
+    ):
+        if value is not None:
+            parts += [flag, value]
+    if sort != SORT_RANK:
+        parts += ["--sort", sort]
+    if limit != DEFAULT_SEARCH_HITS:
+        parts += ["-n", str(limit)]
+    if offset:
+        parts += ["--offset", str(offset)]
+    if fts_syntax:
+        parts.append("--fts")
+    if query.startswith("-"):
+        # It would be read as an option. After "--" it is not; nothing may follow it there.
+        return shlex.join(["cocomem", "search", *parts, "--", query])
+    return shlex.join(["cocomem", "search", query, *parts])
 
 
 def search(
@@ -766,6 +826,26 @@ def search(
         )
         for r in rows
     ]
+    shown_to = offset + len(result.hits)
+    n_matches = result.total_in_window if result.total is None else result.total
+    if result.hits and n_matches > shown_to:
+        result.continuation = search_command(
+            query,
+            scope=scope,
+            session=session,
+            from_seq=from_seq,
+            to_seq=to_seq,
+            kinds=wanted_kinds,
+            since=since,
+            until=until,
+            file=file,
+            tool=tool,
+            sort=sort,
+            # By rank, a page may not reach past the window: the last one is shorter.
+            limit=min(limit, SEARCH_WINDOW - shown_to) if sort == SORT_RANK else limit,
+            offset=shown_to,
+            fts_syntax=fts_syntax,
+        )
     return result
 
 
@@ -888,11 +968,13 @@ class ReadResult:
     events: list[ReadEvent] = field(default_factory=list)
     raw_lines: list[RawLine] = field(default_factory=list)
     turns: list[TurnSummary] | None = None  # set when only a session was asked for
+    n_turns: int | None = None  # with ``turns``: how many turns the session has in all
     raw: bool = False
     scope_source: str | None = None  # the source the command named; follow-up commands repeat it
     first_seq: int | None = None  # the range asked for; None in the session overview
     last_seq: int | None = None
-    continuation: str | None = None  # the exact command that prints the rest of the range
+    # The exact command that prints the rest of the range, or the next turns of the list.
+    continuation: str | None = None
 
 
 def read_command(
@@ -903,6 +985,7 @@ def read_command(
     turn: int | None = None,
     from_seq: int | None = None,
     to_seq: int | None = None,
+    turns_from: int | None = None,
     kinds: Sequence[str] = (),
     source: str | None = None,
     max_chars: int = DEFAULT_MAX_CHARS,
@@ -915,11 +998,15 @@ def read_command(
     source when the first command had to, and none depends on what a session id contains.
     """
     parts = ["cocomem", "read", session if seq is None else f"{session}:{seq}"]
-    for flag, value in (("--around", around), ("--turn", turn), ("--from", from_seq)):
+    for flag, value in (
+        ("--around", around),
+        ("--turn", turn),
+        ("--from", from_seq),
+        ("--to", to_seq),
+        ("--turns-from", turns_from),
+    ):
         if value is not None:
             parts += [flag, str(value)]
-    if to_seq is not None:
-        parts += ["--to", str(to_seq)]
     if kinds:
         parts += ["--kind", ",".join(kinds)]
     if source is not None:
@@ -943,6 +1030,7 @@ def read(
     turn: int | None = None,
     from_seq: int | None = None,
     to_seq: int | None = None,
+    turns_from: int | None = None,
     kinds: Sequence[str] | None = None,
     max_chars: int = DEFAULT_MAX_CHARS,
     event_chars: int = DEFAULT_EVENT_CHARS,
@@ -952,7 +1040,8 @@ def read(
 
     ``session`` may be ``<session>:<seq>``. The range is given in one of three ways: ``seq``
     (with ``around``, default 3), ``turn``, or ``from_seq`` / ``to_seq``. With ``kinds`` or
-    ``raw`` and no range, the range is the whole session.
+    ``raw`` and no range, the range is the whole session. With none of these, the list of
+    turns starts at ``turns_from`` (default the first) and stops at ``max_chars``.
     """
     if seq is None:
         session, seq = split_address(session)
@@ -962,6 +1051,7 @@ def read(
         ("--turn", turn),
         ("--from", from_seq),
         ("--to", to_seq),
+        ("--turns-from", turns_from),
         ("--max-chars", max_chars),
         ("--event-chars", event_chars),
     ):
@@ -982,6 +1072,11 @@ def read(
     if around is not None and seq is None:
         raise BadArgument("--around needs a record: give <session>:<seq>.")
     wanted_kinds = _checked_kinds(kinds)
+    if turns_from is not None and (ways or raw or wanted_kinds):
+        raise BadArgument(
+            "--turns-from pages the list of turns of a session. It cannot be combined with "
+            "a range of records, --kind or --raw."
+        )
     if raw and wanted_kinds:
         raise BadArgument(
             "--raw prints whole lines of the session file, which have no kind. "
@@ -1010,7 +1105,22 @@ def read(
     elif raw or wanted_kinds:
         first, last = 0, None
     else:
-        result.turns = _turn_summaries(reader, source, session_id)
+        result.n_turns = reader.conn.execute(
+            "SELECT count(*) FROM turns WHERE source = ? AND session_id = ?",
+            (source, session_id),
+        ).fetchone()[0]
+        result.turns, next_turn = _turn_summaries(
+            reader, source, session_id, first_turn=turns_from or 0, max_chars=max_chars
+        )
+        if turns_from is not None and result.n_turns and not result.turns:
+            raise BadArgument(
+                f"Session {header.short_id} has {result.n_turns:,} turns, "
+                f"none from turn {turns_from} on."
+            )
+        if next_turn is not None:
+            result.continuation = read_command(
+                session_id, turns_from=next_turn, source=scope_source, max_chars=max_chars
+            )
         return result
 
     def continue_from(next_seq: int, range_last: int) -> str:
@@ -1113,15 +1223,24 @@ def _session_header(reader: Reader, source: str, session_id: str) -> SessionHead
     )
 
 
-def _turn_summaries(reader: Reader, source: str, session_id: str) -> list[TurnSummary]:
+def _turn_summaries(
+    reader: Reader, source: str, session_id: str, *, first_turn: int, max_chars: int
+) -> tuple[list[TurnSummary], int | None]:
+    """The turns from ``first_turn`` on, as many as fit in ``max_chars``, and the next turn.
+
+    Like a record, the first turn is always listed. The next turn is None when the list is
+    complete.
+    """
     rows = reader.conn.execute(
         "SELECT turn, first_seq, last_seq, started_at, substr(prompt, 1, 2000) AS prompt, "
         "n_tool_calls, n_files_edited FROM turns WHERE source = ? AND session_id = ? "
-        "ORDER BY turn",
-        (source, session_id),
+        "AND turn >= ? ORDER BY turn",
+        (source, session_id, first_turn),
     )
-    return [
-        TurnSummary(
+    turns: list[TurnSummary] = []
+    used = 0
+    for r in rows:
+        summary = TurnSummary(
             turn=r["turn"],
             first_seq=r["first_seq"],
             last_seq=r["last_seq"],
@@ -1130,8 +1249,12 @@ def _turn_summaries(reader: Reader, source: str, session_id: str) -> list[TurnSu
             n_tool_calls=r["n_tool_calls"],
             n_files_edited=r["n_files_edited"],
         )
-        for r in rows
-    ]
+        cost = len(summary.prompt) + _ITEM_OVERHEAD
+        if turns and used + cost > max_chars:
+            return turns, summary.turn
+        turns.append(summary)
+        used += cost
+    return turns, None
 
 
 def _raw_lines(header: SessionHeader, first: int, last: int) -> list[tuple[int, str]]:

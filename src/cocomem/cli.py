@@ -184,6 +184,10 @@ def read(
     turn: Annotated[int | None, typer.Option(help="One whole turn.")] = None,
     from_seq: Annotated[int | None, typer.Option("--from", help="First record.")] = None,
     to_seq: Annotated[int | None, typer.Option("--to", help="Last record.")] = None,
+    turns_from: Annotated[
+        int | None,
+        typer.Option("--turns-from", help="With only a session: list turns from this one on."),
+    ] = None,
     kind: KindOpt = None,
     source: SourceOpt = None,
     max_chars: Annotated[int, typer.Option(help="Stop after about this much output.")] = 8000,
@@ -200,6 +204,7 @@ def read(
             turn=turn,
             from_seq=from_seq,
             to_seq=to_seq,
+            turns_from=turns_from,
             kinds=_csv(kind),
             max_chars=max_chars,
             event_chars=event_chars,
