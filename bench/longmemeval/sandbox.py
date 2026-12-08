@@ -65,6 +65,9 @@ class Sandbox:
     cwd: Path  # host folder mounted at /work
     history: Path | None = None  # host folder mounted read-only at ``history_at``
     history_at: str = f"{SANDBOX_CWD}/history"
+    # Mount each file of ``history`` read-only at ``history_at``, leaving that folder
+    # writable, instead of mounting the folder read-only.
+    history_files: bool = False
     cocomem_dir: Path | None = None  # host folder mounted at /cocomem; puts cocomem on PATH
     cocomem_daemon: bool = False  # only for building the index
     env: dict[str, str] = field(default_factory=dict)
@@ -97,7 +100,10 @@ class Sandbox:
             "--bind", str(self.cwd), SANDBOX_CWD,
             "--ro-bind", str(claude_binary()), CLAUDE_IN_SANDBOX,
         ]  # fmt: skip
-        if self.history is not None:
+        if self.history is not None and self.history_files:
+            for f in sorted(self.history.iterdir()):
+                args += ["--ro-bind", str(f), f"{self.history_at}/{f.name}"]
+        elif self.history is not None:
             args += ["--ro-bind", str(self.history), self.history_at]
         path = f"{Path(CLAUDE_IN_SANDBOX).parent}:{BASE_PATH}"
         env = {

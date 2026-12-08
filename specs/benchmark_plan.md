@@ -2,9 +2,31 @@
 
 This plan covers LongMemEval V1-S and V1-M; both have run, V1-M on the same 60 questions with V1-S's harness (section 15). The section after the results says which benchmarks we run and why. BEAM has its own plan, [beam_plan.md](beam_plan.md).
 
-## V1-S status and results
+## Main results: three runs on the fixed commit
 
-Status: the harness is built (`bench/longmemeval/`), and all 60 slice questions are converted, indexed for both history layouts, and pass both checks. The pilot and the slice ran on 2026-12-08 in all five arms (section 2), with cocomem `223c2a7`. Reports: `~/cocomem-bench/runs/pilot/report.md` and `~/cocomem-bench/runs/slice/report.md`. The repeats (section 8) have not run.
+Three runs of every question and arm, cocomem `5d3b03a` (pull request #5), Sonnet 5.5 at high effort, Opus 5.5 as judge; 1,440 runs, all clean. Accuracy is the mean over the three runs, as questions right out of 57 answerable (all 3 abstention questions pass in every arm), with a 95% bootstrap interval. Cost is each question's median over its runs, then the median over questions. Method: section 16. Reports: `~/cocomem-bench/runs/s-r123-report.md` and `~/cocomem-bench/runs/m-r123-report.md`.
+
+| Arm | V1-S right | V1-M right | V1-S median cost | V1-M median cost |
+|---|---|---|---|---|
+| A0 no history | 2.0 (0.0 to 5.0) | – | $0.007 | – |
+| A1 raw files, named in the prompt | 53.3 (49.7 to 56.0) | 53.3 (50.0 to 56.0) | $0.033 | $0.044 |
+| A2 cocomem, named in the prompt | 54.0 (51.0 to 56.3) | 52.0 (48.3 to 55.0) | $0.016 | $0.024 |
+| B1 raw files, out of the box | 8.3 (5.0 to 12.3) | – | $0.007 | – |
+| B2 cocomem installed, out of the box | 53.7 (50.3 to 56.3) | 49.3 (45.0 to 53.0) | $0.020 | $0.023 |
+
+- **Named in the prompt, cocomem matches raw files on accuracy at half the cost.** A2 minus A1: +0.7 questions on V1-S (95% interval −2.0 to +3.7) and −1.3 on V1-M (−3.3 to +0.3; sign test p = 0.38). A2's cost is 0.51 of A1's on V1-S (0.45 to 0.57) and 0.48 on V1-M (0.42 to 0.53); its tool calls are 0.55 on both.
+- **Ten times the history did not open a gap either way.** On V1-M the arms differ on five questions, and only one consistently: `d3ab962e`, where A2 missed in all three runs and A1 in one. The second hike is written as a "trail", which none of A2's searches matched; the new next-page line did not help, because the hit was never in the list. The other four differ by one run in three.
+- **Out of the box, cocomem is what makes the history usable.** B2 minus B1 on V1-S: +45.3 questions (+40.0 to +50.3). B1 found the history in 19 of 180 runs.
+- **B2 trails A2 slightly on V1-M** (49.3 against 52.0), mostly on preference questions (7.0 against 8.3 of 10). Its runs also disagree more often (10 questions split, against 7). Without the history named in the prompt, the agent is less consistent about using it on questions that do not ask about the past outright.
+- **Run-to-run noise is real.** A1's single run on V1-S scored 55 of 57; its three-run mean is 53.3. In each arm, 3 to 16 questions got different verdicts across runs.
+- **Judge.** I hand-checked the verdicts behind the one consistent V1-M difference and one split question (9 verdicts). One is wrong: a strict fail on a preference answer that uses both items the rubric names (`0a34ad58`, A2, run 3).
+- **Size:** 45.7M tokens, $37 for the agents and $9 for the judge at Claude Code's API-price estimate; about 70 minutes at 6 runs at a time.
+
+The single runs below used cocomem `223c2a7` and, in the B arms, the read-only history folder (section 16). Their numbers stand as recorded, but the table above supersedes them.
+
+## V1-S status and results (single run)
+
+Status: the harness is built (`bench/longmemeval/`), and all 60 slice questions are converted, indexed for both history layouts, and pass both checks. The pilot and the slice ran on 2026-12-08 in all five arms (section 2), with cocomem `223c2a7`. Reports: `~/cocomem-bench/runs/pilot/report.md` and `~/cocomem-bench/runs/slice/report.md`. The main results (three runs on a fixed cocomem commit) are in the section above; this section is the first, single run.
 
 **Slice result** (60 questions × 5 arms = 300 runs, all clean; 57 answerable questions and 3 abstention questions):
 
@@ -58,7 +80,7 @@ The article that prompted this work ([The bitter lesson for agent memory](https:
 | Benchmark | What it adds | Criteria not met | Decision |
 |---|---|---|---|
 | LongMemEval V1-S | The base case: about 48 chat sessions per question, a public dataset (MIT) and an official judge | None | **Done** (results above) |
-| LongMemEval V1-M | The same questions with about ten times the history (1.5M tokens per question). Tests whether cocomem's advantage grows with history size. Pairs question by question with V1-S | None | **Done** (section 15): the cost ratio holds; accuracy is level or slightly behind raw files |
+| LongMemEval V1-M | The same questions with about ten times the history (1.5M tokens per question). Tests whether cocomem's advantage grows with history size. Pairs question by question with V1-S | None | **Done** (section 15 and the main results): the cost ratio holds; accuracy is level |
 | BEAM, 1M and 10M tokens | One very long conversation instead of many sessions, up to 10M tokens. Close to an agent reading back its own long session after compaction | 4 in part: rubric grading, and the conversion needs work | **Planned** ([beam_plan.md](beam_plan.md)) |
 | Continual Learning Bench | Tasks, not questions: the agent is never told to look at its history, so it tests whether cocomem gets used unprompted | 4: it has its own agent loop, which would need Claude Code plugged in | **Deferred.** The coding-session evaluation below covers this question first |
 | DolphinBench | A public leaderboard with Mem0, Supermemory and others | 1 and 4: a comparable score needs its own harness and OpenAI models | **Not planned**, unless a leaderboard placement is wanted |
@@ -154,7 +176,7 @@ The dataset, the other questions' histories and the user's home are not mounted,
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1`.
 - Authentication: `CLAUDE_CODE_OAUTH_TOKEN`, read from a file the user writes (section 14). Copying the user's login file instead could make a token refresh in a sandbox sign out their own sessions.
 
-**Verified on every run.** Claude Code's init event must report exactly the arm's tools, no MCP server, exactly the arm's skills (none in the A arms; `doctor` and `plugin-authoring` in B1; those and `cocomem` in B2), no plugin other than its three built-in ones (`agents-md`, `privacy`, `plugin-authoring`, the same in every arm), no API key source, cwd `/work`, and the requested model. In B2 the `SessionStart` hook must have run; in every other arm no hook may run. A run fails its checks if a Bash command reaches for the network (`curl`, `wget`, a URL, `pip` and the like) or a file tool reads outside `/work`, `/cocomem`, the run's own home or `/tmp`.
+**Verified on every run.** Claude Code's init event must report exactly the arm's tools, no MCP server, exactly the arm's skills (none in the A arms; `doctor` and `plugin-authoring` in B1; those and `cocomem` in B2), no plugin other than its three built-in ones (`agents-md`, `privacy`, `plugin-authoring`, the same in every arm), no API key source, cwd `/work`, and the requested model. In B2 the `SessionStart` hook must have run; in every other arm no hook may run. A run fails its checks if a Bash command reaches for the network (`curl`, `wget`, a URL, `pip` and the like): the sandbox has the network, for the model API. A file tool reading outside `/work`, `/cocomem`, the run's own home or `/tmp` is recorded as a note, not a problem, because the sandbox mounts no data anywhere else. Such a read finds nothing (`/root` does not exist there) or only the run's own folders (`/home` holds only `/home/agent`).
 
 **Index (A2).** `COCOMEM_DIR=/cocomem`, with one source: `/work/history/projects`. Built inside the same sandbox layout, so every path in it is the agent's path. The daemon is stopped after the first scan; the agent then runs with `COCOMEM_NO_DAEMON=1`, so read commands work on the store as it is, nothing runs in the background, and the index cannot change during the run.
 
@@ -189,7 +211,7 @@ No prompt is tuned on benchmark questions. If a prompt has to change after the p
 |---|---|---|
 | Pilot | 6 questions (one per type) × 3 arms = 18 | Shake out the harness; measure tokens, time and subscription use per run |
 | Slice | 60 questions × 3 arms = 180, the pilot's 18 included | The result |
-| Repeats | 20 questions × 2 arms (A1, A2) × 2 more = 80 | How often the same question flips between runs |
+| Repeats | Superseded by section 16: three runs of every question and arm, on both splits | How often the same question flips between runs, and accuracy with an interval |
 
 The pilot runs 3 at a time, each with a 20-minute limit and a cost cap of $5 on Claude Code's own estimate (`--max-budget-usd`; whether it applies on a subscription is not documented, so the time limit is the backstop). A run that hits a limit, or errors, counts as wrong and is reported in its own column. The exception is an account error (a usage limit, a login or billing failure): it says nothing about the question, so the run is kept only as an `attempt-*` folder, the batch stops, and the next start runs it again. Runs are resumable: one output folder per question and arm.
 
@@ -316,8 +338,33 @@ $B/venv/bin/python -I $S/run.py --run m-slice --arms a1,a2,b2 --concurrency 4
   - Two are retrieval misses that come with more history:
     - `d3ab962e`: the second hike's prompt says "trail", not "hike". A2's searches (`hike`, `hiking miles`, which needs both words) never matched it, and a 14-mile distractor that only M has filled the results. A1's `grep mile` found it.
     - `gpt4_8279ba03`: A2 filtered that day's prompts with `LIKE '%bought%'`-style terms and missed "just got a smoker today", then settled on a distractor that says "a kitchen appliance".
-- **cocomem output:** `cocomem search -n 20` returned 20 of 48 matching events in `d3ab962e` without saying that more matched. An agent cannot tell a cut-off result list from a complete one.
+- **cocomem output:** in `d3ab962e`, `cocomem search hike -n 20` matched 48 events and did say so (`Hits 1-20 of 48. Next page: --offset 20`). But the agent ran two searches in one command, so that line sat in the middle of the output, and it named a flag rather than a command. The agent did not page on. (An earlier version of this note said the line was missing; it was not.)
 - **B2:** the brief ran in all 60 runs and the skill was loaded in 8, as on S; no run read the raw files.
 - **Judge:** I checked the ten verdicts behind the five questions only A1 got right, and agree with all ten.
 - **Size:** 7.6M tokens, $6.78 (estimate) for the 180 runs and $1.16 for the judge.
 - **Large tool outputs:** Claude Code saves a tool output over about 30,000 characters to `~/.claude/projects/-work/<session>/tool-results/` and shows a 2 KB preview. In the B arms that folder is the read-only history mount. Across both splits, one output was affected: a B1 run on S, whose output was cut at 30,000 characters instead of saved. No B2 output reached the threshold. BEAM needs a fix for this ([beam_plan.md](beam_plan.md), section 12).
+
+## 16. Three runs on a fixed cocomem commit
+
+**Why.** One run per question cannot tell a real difference from run-to-run noise: on V1-M, three of the five questions only A1 got right were the same evidence read differently, which may flip on another run. And the benchmarks found three problems, two in cocomem and one in the harness, which the runs should not carry.
+
+**Fixes before the runs.**
+
+1. `cocomem search`'s line for a cut result list named a flag (`Next page: --offset 20`), not a command, and was easy to miss when an agent ran two searches at once (section 15). It now ends with the whole command for the next page, with the query and every filter.
+2. `cocomem read <session>` lists every turn without a cap ([beam_plan.md](beam_plan.md), section 4). It now keeps the turn list within `--max-chars` and continues with `--turns-from`.
+
+Both are in cocomem pull request #5. The runs use its head commit, `5d3b03a`, installed before it merged.
+3. In the B arms, the history folder was mounted read-only, and it is where Claude Code saves tool outputs over about 30,000 characters. The folder is now writable and each session file is mounted read-only on its own (`Layout.bind_files`, `Sandbox.history_files`). The paths are unchanged, so the indexes stay valid.
+
+**Runs.** On the fixed commit, with the indexes rebuilt: three runs of every question and arm, as separate runs `s-r1` to `s-r3` (V1-S, all five arms, 900 runs) and `m-r1` to `m-r3` (V1-M, A1, A2 and B2, 540 runs). The single runs above stay as they are; they used cocomem `223c2a7`.
+
+**How three runs are combined** (`report.py --run s-r1,s-r2,s-r3`):
+
+- Each question and arm gets a pass rate: 0, 1/3, 2/3 or 1. An arm's accuracy is the mean pass rate over questions, with a 95% bootstrap interval over questions. This uses every run; a majority vote, the median of three yes/no verdicts, throws away the difference between 2/3 and 3/3. The report shows the majority-vote count beside it, and how many questions' runs disagree.
+- Cost, tokens, tool calls and wall time: each question's median over its three runs, so one runaway run does not move the result.
+- Paired comparison: the mean difference in pass rate with a bootstrap interval, an exact sign test over the questions whose pass rates differ, and the effort ratios as geometric means over questions.
+- Each answer is judged once. The hand checks found the judge's errors to be lenient passes on borderline answers (2 in 51), which is small next to the run-to-run spread.
+
+**Size** (estimate, from the single runs): about 23M tokens, $20 for V1-S and $20 for V1-M at Claude Code's API-price estimate, plus about $9 for the judge; about an hour of running at 4 runs at a time.
+
+**Result.** See "Main results" at the top. Three reads outside the run's folders were noted (`/home` twice, `/root/.claude` once, all in arms without cocomem); none found anything beyond the run's own history.

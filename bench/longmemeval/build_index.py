@@ -55,6 +55,7 @@ def sandbox(qdir: Path, scratch: Path, layout: Layout, *, daemon: bool) -> Sandb
         cwd=scratch / "cwd",
         history=qdir / layout.host_subpath,
         history_at=layout.mount_at,
+        history_files=layout.bind_files,
         cocomem_dir=qdir / layout.index_name,
         cocomem_daemon=daemon,
     )

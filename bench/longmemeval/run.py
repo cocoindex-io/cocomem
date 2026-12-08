@@ -236,6 +236,28 @@ def call_labels(calls: list[dict[str, Any]]) -> dict[str, int]:
     return labels
 
 
+def notes(facts: dict[str, Any]) -> list[str]:
+    """File-tool reads outside the run's own folders.
+
+    Not problems: the sandbox mounts no data anywhere else, so such a read finds nothing
+    (``/root`` does not exist there) or only the run's own folders (``/home`` holds only
+    ``/home/agent``). They show what the agent looked for.
+    """
+    found: list[str] = []
+    for call in facts["calls"]:
+        if call["name"] == "Bash":
+            continue
+        inp = call.get("input") or {}
+        target = inp.get("file_path") or inp.get("path")
+        if (
+            isinstance(target, str)
+            and target.startswith("/")
+            and not target.startswith(ALLOWED_PREFIXES)
+        ):
+            found.append(f"outside: {call['name']} {target}")
+    return found
+
+
 def checks(arm: str, facts: dict[str, Any], args: argparse.Namespace) -> list[str]:
     """What is wrong with a run's setup or behaviour. Empty when the run is clean."""
     problems: list[str] = []
@@ -275,14 +297,6 @@ def checks(arm: str, facts: dict[str, Any], args: argparse.Namespace) -> list[st
             command = str(inp.get("command", ""))
             if NETWORK_RE.search(command):
                 problems.append(f"network: {command[:200]}")
-        else:
-            target = inp.get("file_path") or inp.get("path")
-            if (
-                isinstance(target, str)
-                and target.startswith("/")
-                and not target.startswith(ALLOWED_PREFIXES)
-            ):
-                problems.append(f"outside: {call['name']} {target}")
     if not ARM_SPECS[arm].cocomem and any(tool_label(c) == "Bash:cocomem" for c in facts["calls"]):
         problems.append("cocomem called outside the cocomem arms")
     return problems
@@ -335,6 +349,7 @@ def run_one(
         cwd=out / "cwd",
         history=WORK_DIR / qid / layout.host_subpath if layout else None,
         history_at=layout.mount_at if layout else "",
+        history_files=layout.bind_files if layout else False,
         cocomem_dir=WORK_DIR / qid / layout.index_name if layout and spec.cocomem else None,
         env={"CLAUDE_CODE_OAUTH_TOKEN": token},
     )
@@ -406,6 +421,7 @@ def run_one(
             for e in facts["hook_events"]
         ],
         "problems": checks(arm, facts, args),
+        "notes": notes(facts),
     }  # fmt: skip
     write_json(out / "result.json", record)
     return record
@@ -418,6 +434,7 @@ def recheck(run_dir: Path, args: argparse.Namespace) -> None:
         args.model = record["model"]
         facts = parse_stream(path.parent / "stream.jsonl")
         record["problems"] = checks(record["arm"], facts, args)
+        record["notes"] = notes(facts)
         record["tool_calls_by_label"] = call_labels(facts["calls"])
         write_json(path, record)
         if record["problems"]:

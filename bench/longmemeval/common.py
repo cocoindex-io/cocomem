@@ -78,6 +78,9 @@ class Layout:
     mount_at: str  # inside the sandbox
     source_root: str  # the cocomem source: a Claude Code ``projects`` folder
     index_name: str  # the index folder under work/<question_id>/
+    # Mount each session file read-only on its own, in a writable folder, instead of the
+    # whole folder read-only. Needed where Claude Code writes into that folder itself.
+    bind_files: bool = False
 
 
 LAYOUTS = {
@@ -86,11 +89,14 @@ LAYOUTS = {
         "history", f"{SANDBOX_CWD}/history", f"{SANDBOX_CWD}/history/projects", "cocomem"
     ),
     # Where Claude Code keeps its own sessions for /work. Nothing in the prompt names it.
+    # Claude Code saves large tool outputs to <this folder>/<session>/tool-results/, so the
+    # folder stays writable and only the session files are read-only.
     "home": Layout(
         f"history/projects/{CWD_SLUG}",
         f"{SANDBOX_HOME}/.claude/projects/{CWD_SLUG}",
         f"{SANDBOX_HOME}/.claude/projects",
         "cocomem-home",
+        bind_files=True,
     ),
 }
 
