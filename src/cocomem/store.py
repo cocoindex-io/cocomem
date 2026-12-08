@@ -40,6 +40,19 @@ SORT_OLDEST = "oldest"
 SEARCH_SORTS = (SORT_RANK, SORT_NEWEST, SORT_OLDEST)
 SNIPPET_TOKENS = 24
 SNIPPET_CHARS = 300
+# Claude Code saves a tool's output of more than about 30,000 characters to a file and shows
+# only a preview of it. A list of every match (search --list) stops at LIST_MAX_CHARS, under
+# that, and a cut search offers the rest of its hits in one command only when they would
+# print in about REST_MAX_CHARS.
+LIST_MAX_CHARS = 24_000
+REST_MAX_CHARS = 20_000
+LIST_SNIPPET_TOKENS = 12
+LIST_SNIPPET_CHARS = 80
+# What the next command of a cut search prints: the rest of the hits, the list of every
+# match, or the next page of that list.
+NEXT_REST = "rest"
+NEXT_LIST = "list"
+NEXT_PAGE = "page"
 SHORT_ID_LENGTH = 8
 DEFAULT_MAX_CHARS = 8000
 DEFAULT_EVENT_CHARS = 2000
@@ -496,8 +509,11 @@ class SearchResult:
     count_by: str | None = None
     groups: list[SearchGroup] | None = None  # at most ``limit`` of them
     n_groups: int | None = None  # how many groups there are in all
-    # The exact command that prints the next page of hits; None when no hit was left out.
+    listing: bool = False  # every match, one line each, in time order (search --list)
+    # The exact command that prints the hits left out, and what it prints (NEXT_REST,
+    # NEXT_LIST or NEXT_PAGE); None when no hit was left out.
     continuation: str | None = None
+    continuation_kind: str | None = None
 
 
 _QUERY_PART = re.compile(r'"([^"]*)"(\*?)|(\S+)')
@@ -621,12 +637,16 @@ def search_command(
     limit: int = DEFAULT_SEARCH_HITS,
     offset: int = 0,
     fts_syntax: bool = False,
+    listing: bool = False,
+    max_chars: int = LIST_MAX_CHARS,
 ) -> str:
     """A ``cocomem search`` command line, quoted for a shell, that runs the search of ``scope``.
 
     The query is one argument; the command joins its words with spaces, so that is the same
     query. A scope of the current directory's project needs no flag: the command is run
-    there too. A session names its project, so it needs none either.
+    there too. A session names its project, so it needs none either. With ``listing``, the
+    command is ``--list``, which is oldest first unless ``sort`` is newest, has no ``-n``,
+    and has ``max_chars``.
     """
     parts: list[str] = []
     if session is not None:
@@ -649,10 +669,17 @@ def search_command(
     ):
         if value is not None:
             parts += [flag, value]
-    if sort != SORT_RANK:
-        parts += ["--sort", sort]
-    if limit != DEFAULT_SEARCH_HITS:
-        parts += ["-n", str(limit)]
+    if listing:
+        parts.append("--list")
+        if sort == SORT_NEWEST:
+            parts += ["--sort", sort]
+        if max_chars != LIST_MAX_CHARS:
+            parts += ["--max-chars", str(max_chars)]
+    else:
+        if sort != SORT_RANK:
+            parts += ["--sort", sort]
+        if limit != DEFAULT_SEARCH_HITS:
+            parts += ["-n", str(limit)]
     if offset:
         parts += ["--offset", str(offset)]
     if fts_syntax:
@@ -682,6 +709,8 @@ def search(
     count: bool = False,
     count_by: str | None = None,
     fts_syntax: bool = False,
+    listing: bool = False,
+    max_chars: int | None = None,
 ) -> SearchResult:
     """Full-text search over events. ``since`` and ``until`` accept what parse_since accepts.
 
@@ -689,13 +718,32 @@ def search(
     ``oldest`` (every match, in time order). ``from_seq`` and ``to_seq`` bound the record
     numbers inside ``session``. With ``count`` or ``count_by`` the result has no hits: it
     has the exact number of matching events and, with ``count_by``, the number in each
-    session, kind, day or project. ``limit`` is then the most groups to return.
+    session, kind, day or project. ``limit`` is then the most groups to return. With
+    ``listing``, the hits are every match from ``offset`` on, oldest first (newest first
+    with that sort), with short snippets, as many as one line each fit in ``max_chars``.
+
+    When hits are left out, ``continuation`` is the command that prints them: by default
+    the rest in one page when that page is small, and otherwise the list of every match.
     """
     if sort not in SEARCH_SORTS:
         raise BadArgument(f"Unknown sort: {sort}. Sorts are: {', '.join(SEARCH_SORTS)}.")
     if count_by is not None and count_by not in COUNT_BY:
         raise BadArgument(f"Cannot count by {count_by}. Count by: {', '.join(COUNT_BY)}.")
     counting = count or count_by is not None
+    if listing:
+        if counting:
+            raise BadArgument("--list prints the matches and --count their number: give one.")
+        if limit is not None:
+            raise BadArgument(
+                "--list prints as many matches as fit in --max-chars, and takes no -n. "
+                "Page with --offset."
+            )
+        _checked_number("--max-chars", max_chars, low=1)
+        if sort == SORT_RANK:
+            sort = SORT_OLDEST  # a list is in time order
+    elif max_chars is not None:
+        raise BadArgument("--max-chars sets the size of a --list; give --list too.")
+    list_chars = LIST_MAX_CHARS if max_chars is None else max_chars
     if limit is None:
         limit = DEFAULT_COUNT_GROUPS if counting else DEFAULT_SEARCH_HITS
     _checked_number("The offset", offset)
@@ -721,7 +769,12 @@ def search(
             "Give --session <id> too."
         )
     result = SearchResult(
-        offset=offset, limit=limit, sort=sort, counted=counting, count_by=count_by
+        offset=offset,
+        limit=limit,
+        sort=sort,
+        counted=counting,
+        count_by=count_by,
+        listing=listing,
     )
     if scope.project is not None and scope.project_given:
         _check_project(reader, scope.project)
@@ -761,6 +814,7 @@ def search(
     _add_project(scoped, scope.project)
 
     rows: list[sqlite3.Row] = []
+    snippets: dict[int, str] = {}
     try:
         match = strict
         if counting:
@@ -793,7 +847,9 @@ def search(
                 result.widened = True
             result.total_in_window = min(result.total, SEARCH_WINDOW)
             found = bool(result.total)
-            if found:
+            if found and listing:
+                rows, snippets = _listed(reader, match, scoped, sort, offset, list_chars)
+            elif found:
                 rows = reader.conn.execute(
                     _SORTED_SQL.format(filters=scoped.sql(), order=_SORT_ORDERS[sort]),
                     [match, *scoped.params, limit, offset],
@@ -802,7 +858,8 @@ def search(
             result.other_projects_hits = _count_matches(reader, strict, filters)
             if not result.other_projects_hits and wider is not None and not counting:
                 result.other_projects_hits = _count_matches(reader, wider, filters)
-        snippets = _snippets(reader, match, [r["rid"] for r in rows])
+        if not listing:
+            snippets = _snippets(reader, match, [r["rid"] for r in rows])
     except sqlite3.OperationalError as e:
         if not _is_fts_error(e):
             raise
@@ -828,8 +885,11 @@ def search(
     ]
     shown_to = offset + len(result.hits)
     n_matches = result.total_in_window if result.total is None else result.total
-    if result.hits and n_matches > shown_to:
-        result.continuation = search_command(
+    if not result.hits or n_matches <= shown_to:
+        return result
+
+    def command(**options: Any) -> str:
+        return search_command(
             query,
             scope=scope,
             session=session,
@@ -840,13 +900,94 @@ def search(
             until=until,
             file=file,
             tool=tool,
-            sort=sort,
-            # By rank, a page may not reach past the window: the last one is shorter.
-            limit=min(limit, SEARCH_WINDOW - shown_to) if sort == SORT_RANK else limit,
-            offset=shown_to,
             fts_syntax=fts_syntax,
+            **options,
+        )
+
+    rest = n_matches - shown_to
+    page_chars = sum(_hit_chars(hit) for hit in result.hits)
+    # By rank, a full window means that more events match than it holds, and the rest of
+    # the window is not the rest of the matches.
+    past_window = sort == SORT_RANK and n_matches >= SEARCH_WINDOW
+    if listing:
+        result.continuation_kind = NEXT_PAGE
+        result.continuation = command(
+            sort=sort, listing=True, max_chars=list_chars, offset=shown_to
+        )
+    elif not past_window and rest * page_chars <= REST_MAX_CHARS * len(result.hits):
+        # The rest is about as long per hit as this page; it fits in one page. By rank,
+        # rest never reaches past the window.
+        result.continuation_kind = NEXT_REST
+        result.continuation = command(sort=sort, limit=rest, offset=shown_to)
+    else:
+        result.continuation_kind = NEXT_LIST
+        result.continuation = command(
+            sort=SORT_NEWEST if sort == SORT_NEWEST else SORT_OLDEST, listing=True
         )
     return result
+
+
+def _hit_chars(hit: SearchHit) -> int:
+    """About how many characters a hit of a search prints: its two lines."""
+    return (
+        _ITEM_OVERHEAD
+        + len(hit.address)
+        + len(hit.kind)
+        + len(hit.tool or "")
+        + min(len(hit.project_name), 60)
+        + min(len(hit.title or ""), 80)
+        + len(hit.snippet)
+    )
+
+
+# The time, the spaces between the fields, the parentheses of a tool, and the line end.
+_LISTED_OVERHEAD = 16 + 3 * 2 + 2 + 1
+_LIST_BATCH = 100
+
+
+def _listed(
+    reader: Reader, match: str, filters: _Where, sort: str, offset: int, max_chars: int
+) -> tuple[list[sqlite3.Row], dict[int, str]]:
+    """The matches from ``offset`` on, in time order, with their short snippets.
+
+    As many as fit in ``max_chars`` when each is listed on one line: its address, time,
+    kind and snippet. The first is always listed.
+    """
+    rows: list[sqlite3.Row] = []
+    snippets: dict[int, str] = {}
+    used = 0
+    cursor = reader.conn.execute(
+        _SORTED_SQL.format(filters=filters.sql(), order=_SORT_ORDERS[sort]),
+        [match, *filters.params, -1, offset],  # LIMIT -1: no limit
+    )
+    try:
+        while batch := cursor.fetchmany(_LIST_BATCH):
+            found = _snippets(
+                reader,
+                match,
+                [r["rid"] for r in batch],
+                tokens=LIST_SNIPPET_TOKENS,
+                chars=LIST_SNIPPET_CHARS,
+            )
+            for r in batch:
+                snippet = found.get(r["rid"], "")
+                cost = (
+                    _LISTED_OVERHEAD
+                    + len(short_id(reader, r["session_id"]))
+                    + len(str(r["seq"]))
+                    + 1
+                    + len(r["kind"])
+                    + min(len(r["tool"] or ""), 60)
+                    + len(snippet)
+                )
+                if rows and used + cost > max_chars:
+                    return rows, snippets
+                rows.append(r)
+                snippets[r["rid"]] = snippet
+                used += cost
+    finally:
+        cursor.close()
+    return rows, snippets
 
 
 def _flat(clause: tuple[str, list[Any]]) -> list[Any]:
@@ -892,16 +1033,23 @@ def _count_groups(reader: Reader, match: str, filters: _Where, by: str) -> list[
     ]
 
 
-def _snippets(reader: Reader, match: str, rowids: Sequence[int]) -> dict[int, str]:
+def _snippets(
+    reader: Reader,
+    match: str,
+    rowids: Sequence[int],
+    *,
+    tokens: int = SNIPPET_TOKENS,
+    chars: int = SNIPPET_CHARS,
+) -> dict[int, str]:
     if not rowids:
         return {}
     fts = schema.FTS_TABLE
     rows = reader.conn.execute(
-        f"SELECT rowid, snippet({fts}, 0, '', '', '…', {SNIPPET_TOKENS}) FROM {fts} "
+        f"SELECT rowid, snippet({fts}, 0, '', '', '…', {tokens}) FROM {fts} "
         f"WHERE {fts} MATCH ? AND rowid IN ({', '.join('?' for _ in rowids)})",
         [match, *rowids],
     )
-    return {rowid: one_line(text, SNIPPET_CHARS) for rowid, text in rows}
+    return {rowid: one_line(text, chars) for rowid, text in rows}
 
 
 # --- read --------------------------------------------------------------------------------

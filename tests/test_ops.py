@@ -55,8 +55,15 @@ def test_search_options_reach_the_store(
     paged = search(sort="oldest", limit=2, offset=2)
     assert seqs(paged) == [2, 3]
     assert paged.text.splitlines()[-1] == (
-        "Hits 3-4 of 6, oldest first. "
-        "Next page: cocomem search dingo --all --sort oldest -n 2 --offset 4"
+        "Hits 3-4 of 6, oldest first. A question about every match "
+        "(how many, list all, in what order) "
+        "needs the other 2: cocomem search dingo --all --sort oldest -n 2 --offset 4"
+    )
+    listed = search(listing=True, max_chars=80)
+    assert seqs(listed) == [0]
+    assert listed.text.splitlines()[-1] == (
+        "Matches 1-1 of 6, oldest first. "
+        "Next page: cocomem search dingo --all --list --max-chars 80 --offset 1"
     )
     assert seqs(search(sort="oldest", session=session, from_seq=2, to_seq=3)) == [2, 3]
     assert search(count=True).text == "6 events match."
@@ -67,6 +74,8 @@ def test_search_options_reach_the_store(
         {"sort": "latest"},
         {"count_by": "week"},
         {"count": True, "offset": 1},
+        {"listing": True, "limit": 5},
+        {"max_chars": 100},
     ]
     for options in bad:
         refused = search(**options)

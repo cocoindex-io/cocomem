@@ -167,6 +167,8 @@ def search(
     count: bool = False,
     count_by: str | None = None,
     fts_syntax: bool = False,
+    listing: bool = False,
+    max_chars: int | None = None,
     as_json: bool = False,
     cwd: str | None = None,
     paths: Paths | None = None,
@@ -191,6 +193,8 @@ def search(
             count=count,
             count_by=count_by,
             fts_syntax=fts_syntax,
+            listing=listing,
+            max_chars=max_chars,
         )
         return render.render_search(result, as_json=as_json)
 

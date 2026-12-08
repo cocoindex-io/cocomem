@@ -148,6 +148,20 @@ def search(
     ] = None,
     offset: Annotated[int, typer.Option(min=0)] = 0,
     fts: Annotated[bool, typer.Option("--fts", help="Pass the query to FTS5 unchanged.")] = False,
+    listing: Annotated[
+        bool,
+        typer.Option(
+            "--list",
+            help="Every match, not the best 1,000: one short line each, oldest first "
+            "(--sort newest: newest first). Page with --offset.",
+        ),
+    ] = False,
+    max_chars: Annotated[
+        int | None,
+        typer.Option(
+            "--max-chars", min=1, help="With --list: stop after about this much output (24000)."
+        ),
+    ] = None,
     as_json: JsonOpt = False,
 ) -> None:
     """Find events in past sessions. Prints snippets with their addresses, or a count."""
@@ -171,6 +185,8 @@ def search(
             count=count,
             count_by=count_by,
             fts_syntax=fts,
+            listing=listing,
+            max_chars=max_chars,
             as_json=as_json,
             paths=_paths(),
         )

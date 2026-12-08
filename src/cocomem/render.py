@@ -20,13 +20,17 @@ from typing import Any
 
 from cocomem.store import (
     BRIEF_NOTICE,
+    LIST_SNIPPET_CHARS,
+    NEXT_REST,
     SEARCH_WINDOW,
+    SORT_NEWEST,
     SORT_RANK,
     BriefResult,
     QueryResult,
     ReadEvent,
     ReadResult,
     SearchGroup,
+    SearchHit,
     SearchResult,
     SessionSummary,
     one_line,
@@ -34,6 +38,8 @@ from cocomem.store import (
 )
 
 HOOK_MAX_CHARS = 1500
+# Said when a search is cut: the hits left out matter to these questions.
+EVERY_MATCH = "A question about every match (how many, list all, in what order)"
 SEARCH_FURTHER = "To look further: cocomem search <words>. To read an item: cocomem read <address>."
 
 _TITLE_CHARS = 80
@@ -158,7 +164,9 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
                 "total": result.total,
                 "total_in_window": result.total_in_window,
                 "offset": result.offset,
+                "listing": result.listing,
                 "continuation": result.continuation,
+                "continuation_kind": result.continuation_kind,
             }
         )
     if result.counted:
@@ -179,6 +187,10 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
         return "\n".join(lines)
     if result.widened:
         lines.append("No event has all the words. The search was widened to events with any.")
+    if result.listing:
+        lines.extend(_listed_line(hit) for hit in result.hits)
+        lines.append(_list_end(result, n_matches))
+        return "\n".join(lines)
     for hit in result.hits:
         head = [
             _address(hit.short_id, hit.seq),
@@ -193,13 +205,45 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
     if result.continuation:
         # The last line, so that a cut list cannot pass for a whole one.
         shown_to = result.offset + len(result.hits)
-        total = f"{n_matches:,}" + ("+" if ranked and n_matches >= SEARCH_WINDOW else "")
-        order = "" if ranked else f", {result.sort} first"
+        more = ranked and n_matches >= SEARCH_WINDOW
+        total = f"{n_matches:,}" + ("+" if more else "")
+        order = "best matches first" if ranked else f"{result.sort} first"
+        if result.continuation_kind == NEXT_REST:
+            needs = f"the other {n_matches - shown_to:,}"
+        else:
+            listed = "newest" if result.sort == SORT_NEWEST else "oldest"
+            which = "every match" if more else f"all {total}"
+            needs = f"{which}, one line each, {listed} first"
         lines.append(
-            f"Hits {result.offset + 1:,}-{shown_to:,} of {total}{order}. "
-            f"Next page: {result.continuation}"
+            f"Hits {result.offset + 1:,}-{shown_to:,} of {total}, {order}. "
+            f"{EVERY_MATCH} needs {needs}: {result.continuation}"
         )
     return "\n".join(lines)
+
+
+def _listed_line(hit: SearchHit) -> str:
+    return "  ".join(
+        [
+            _address(hit.short_id, hit.seq),
+            format_time(hit.ts),
+            _kind(hit.kind, hit.tool),
+            _label(hit.snippet, LIST_SNIPPET_CHARS),
+        ]
+    )
+
+
+def _list_end(result: SearchResult, n_matches: int) -> str:
+    """The last line of a list: which matches it has, and the command for the next ones."""
+    first, last = result.offset + 1, result.offset + len(result.hits)
+    order = f"{result.sort} first"
+    if result.continuation:
+        return (
+            f"Matches {first:,}-{last:,} of {n_matches:,}, {order}. "
+            f"Next page: {result.continuation}"
+        )
+    if result.offset == 0:
+        return f"All {_count(n_matches, 'match', 'matches')}, {order}."
+    return f"Matches {first:,}-{last:,} of {n_matches:,}, {order}. No more."
 
 
 # --- read --------------------------------------------------------------------------------

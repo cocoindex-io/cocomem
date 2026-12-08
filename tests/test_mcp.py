@@ -166,8 +166,9 @@ def test_search_tool_sorts_counts_and_takes_a_range(indexed: sqlite3.Connection)
     oldest = _call("search", {**everywhere, "sort": "oldest", "limit": 1})
     assert oldest.startswith(f"{SESSION[:8]}:0  prompt")
     assert oldest.splitlines()[-1] == (
-        "Hits 1-1 of 3, oldest first. "
-        "Next page: cocomem search alpha --all --sort oldest -n 1 --offset 1"
+        "Hits 1-1 of 3, oldest first. A question about every match "
+        "(how many, list all, in what order) "
+        "needs the other 2: cocomem search alpha --all --sort oldest -n 2 --offset 1"
     )
     in_range = _call("search", {"query": "alpha", "session": SESSION, "from_seq": 1, "to_seq": 5})
     assert in_range.startswith(f"{SESSION[:8]}:1  answer") and len(in_range.splitlines()) == 2
@@ -203,14 +204,38 @@ def test_tools_end_a_cut_result_with_the_next_page(indexed: sqlite3.Connection) 
         return {t.name: t for t in await mcp_server.create_server().list_tools()}
 
     listed = asyncio.run(tools())
-    assert "next page" in (listed["search"].description or "")
+    search_description = listed["search"].description or ""
+    for words in ("list true", "how many", "every match"):
+        assert words in search_description, words
+    properties = listed["search"].input_schema["properties"]
+    assert properties["list"]["type"] == "boolean" and properties["list"]["default"] is False
+    assert properties["max_chars"]["anyOf"][0]["type"] == "integer"
     assert "turns_from" in (listed["read"].description or "")
     assert listed["read"].input_schema["properties"]["turns_from"]["anyOf"][0]["type"] == "integer"
 
-    hits = _call("search", {"query": "gamma", "all_projects": True, "limit": 15}).splitlines()
-    assert hits[-1] == "Hits 1-15 of 40. Next page: cocomem search gamma --all -n 15 --offset 15"
-    last = _call("search", {"query": "gamma", "all_projects": True, "limit": 15, "offset": 30})
-    assert "Next page" not in last and len(last.splitlines()) == 20
+    gamma = {"query": "gamma", "all_projects": True}
+    hits = _call("search", {**gamma, "limit": 15}).splitlines()
+    assert hits[-1] == (
+        "Hits 1-15 of 40, best matches first. A question about every match "
+        "(how many, list all, in what order) "
+        "needs the other 25: cocomem search gamma --all -n 25 --offset 15"
+    )
+    last = _call("search", {**gamma, "limit": 25, "offset": 15})
+    assert "cocomem search" not in last and len(last.splitlines()) == 50
+
+    # The list of every match, one line each, oldest first, paged with offset.
+    listed_hits: list[str] = []
+    page = _call("search", {**gamma, "list": True, "max_chars": 1000})
+    while True:
+        listed_hits += [line for line in page.splitlines() if line.startswith("c0ffee00:")]
+        if "Next page: " not in page.splitlines()[-1]:
+            break
+        offset = int(page.splitlines()[-1].rsplit("--offset ", 1)[1])
+        page = _call("search", {**gamma, "list": True, "max_chars": 1000, "offset": offset})
+    assert [line.split()[0] for line in listed_hits] == [f"c0ffee00:{n}" for n in range(40)]
+    with pytest.raises(ToolError) as refused:
+        _call("search", {**gamma, "list": True, "limit": 5})
+    assert "-n" in str(refused.value)
 
     def turns(text: str) -> list[int]:
         return [

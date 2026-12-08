@@ -256,6 +256,10 @@ def printed(command: str) -> list[str]:
     return result.stdout.splitlines()
 
 
+# The command a cut output ends with: after the first ": " that is followed by it.
+NEXT_COMMAND = re.compile(r": (cocomem (?:search|read) .*)$")
+
+
 def follow(command: str, item: re.Pattern[str]) -> tuple[list[str], list[str]]:
     """Run a command, then the command its output ends with, until it ends with none.
 
@@ -267,10 +271,22 @@ def follow(command: str, item: re.Pattern[str]) -> tuple[list[str], list[str]]:
         lines = printed(command)
         items += [line for line in lines if item.match(line)]
         last_lines.append(lines[-1])
-        if "Next page: " not in lines[-1]:
+        found = NEXT_COMMAND.search(lines[-1])
+        if found is None:
             return items, last_lines
-        command = lines[-1].split("Next page: ", 1)[1]
+        command = found.group(1)
     raise AssertionError("the next pages do not end")
+
+
+def run_in_bash(command: str) -> list[str]:
+    """What a shell prints for a command exactly as cocomem printed it."""
+    bin_dir = str(Path(sys.executable).parent)  # where this checkout's cocomem is installed
+    env = {**os.environ, "PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")}
+    shell = subprocess.run(
+        ["bash", "-c", command], capture_output=True, text=True, env=env, timeout=120
+    )
+    assert shell.returncode == 0, shell.stderr
+    return shell.stdout.splitlines()
 
 
 def test_a_cut_list_ends_with_the_command_for_the_next_page(indexed: Paths) -> None:
@@ -283,39 +299,53 @@ def test_a_cut_list_ends_with_the_command_for_the_next_page(indexed: Paths) -> N
     )
     conn.close()
 
-    # Search: each page ends with the command for the next one, and the last page does not.
+    # Search: a cut page ends with the command for the rest, and the rest ends with none.
     hits, last_lines = follow("cocomem search wallaby --all -n 2", HIT_LINE)
-    assert last_lines[:2] == [
-        "Hits 1-2 of 5. Next page: cocomem search wallaby --all -n 2 --offset 2",
-        "Hits 3-4 of 5. Next page: cocomem search wallaby --all -n 2 --offset 4",
-    ]
-    assert len(last_lines) == 3 and HIT_LINE.match(last_lines[2]) is None
+    assert last_lines[0] == (
+        "Hits 1-2 of 5, best matches first. A question about every match "
+        "(how many, list all, in what order) "
+        "needs the other 3: cocomem search wallaby --all -n 3 --offset 2"
+    )
+    assert len(last_lines) == 2 and "cocomem search" not in last_lines[1]
     whole = printed("cocomem search wallaby --all")
     assert hits == [line for line in whole if HIT_LINE.match(line)] and len(hits) == 5
-    assert "Next page" not in "\n".join(whole) and "Hits" not in "\n".join(whole)
+    assert "cocomem search" not in "\n".join(whole) and "Hits" not in "\n".join(whole)
 
     # The words, the filters and the order are all in the command.
     first = "cocomem search kangaroo question --all --kind prompt --since 2026-11-01 "
     hits, last_lines = follow(first + "--sort oldest -n 8", HIT_LINE)
     assert last_lines[0] == (
-        "Hits 1-8 of 30, oldest first. Next page: cocomem search 'kangaroo question' --all "
-        "--kind prompt --since 2026-11-01 --sort oldest -n 8 --offset 8"
+        "Hits 1-8 of 30, oldest first. A question about every match "
+        "(how many, list all, in what order) needs the other 22: "
+        "cocomem search 'kangaroo question' --all --kind prompt --since 2026-11-01 "
+        "--sort oldest -n 22 --offset 8"
     )
     assert [line.split()[0] for line in hits] == [f"{THIRD[:8]}:{n}" for n in range(30)]
     # A query that starts with "-" comes after "--", so it is not read as an option.
     hits, last_lines = follow("cocomem search --all -- -kangaroo", HIT_LINE)
-    assert last_lines[0].endswith("Next page: cocomem search --all --offset 10 -- -kangaroo")
+    assert last_lines[0].endswith(
+        "needs the other 20: cocomem search --all -n 20 --offset 10 -- -kangaroo"
+    )
     assert len(set(hits)) == 30
 
     # A shell runs the command as it is printed.
-    command = last_lines[0].split("Next page: ", 1)[1]
-    bin_dir = str(Path(sys.executable).parent)  # where this checkout's cocomem is installed
-    env = {**os.environ, "PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")}
-    shell = subprocess.run(
-        ["bash", "-c", command], capture_output=True, text=True, env=env, timeout=120
+    command = NEXT_COMMAND.search(last_lines[0]).group(1)  # type: ignore[union-attr]
+    assert run_in_bash(command) == printed(command)
+
+    # The list of every match: one line each, oldest first, paged within --max-chars.
+    listed, last_lines = follow(first + "--list --max-chars 400", HIT_LINE)
+    assert [line.split()[0] for line in listed] == [f"{THIRD[:8]}:{n}" for n in range(30)]
+    assert listed[0] == f"{THIRD[:8]}:0  2026-11-25 10:00  prompt  kangaroo question 0"
+    assert len(last_lines) > 2 and last_lines[-1].endswith("of 30, oldest first. No more.")
+    first_page = [
+        line for line in printed(first + "--list --max-chars 400") if HIT_LINE.match(line)
+    ]
+    command = NEXT_COMMAND.search(last_lines[0]).group(1)  # type: ignore[union-attr]
+    assert command == (
+        "cocomem search 'kangaroo question' --all --kind prompt --since 2026-11-01 --list "
+        f"--max-chars 400 --offset {len(first_page)}"
     )
-    assert shell.returncode == 0, shell.stderr
-    assert shell.stdout.splitlines() == printed(command)
+    assert run_in_bash(command) == printed(command)
 
     # The turns of a session: the list stops at --max-chars, and goes on with --turns-from.
     turns, last_lines = follow(f"cocomem read {THIRD[:8]} --max-chars 500", TURN_LINE)
