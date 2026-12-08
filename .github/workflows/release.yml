@@ -1,0 +1,121 @@
+name: Release to PyPI
+
+# Publishing a GitHub release builds the package from its tag and uploads it to
+# PyPI and to the release. A manual run with `test_pypi_only` uploads to
+# TestPyPI instead. PyPI and TestPyPI take the upload through trusted
+# publishing (OIDC), so the repository holds no token.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      test_pypi_only:
+        description: 'Publish to TestPyPI only'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # hatch-vcs takes the version from the latest tag.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Build package
+        run: uv build
+
+      # The published metadata drops `[tool.uv.sources]`, so a user gets the
+      # CocoIndex that `dependencies` allows from PyPI, not the pinned git
+      # commit. Install the wheel the way a user would, and refuse to publish
+      # when the daemon would refuse to start on that CocoIndex.
+      - name: Check the wheel against CocoIndex from PyPI
+        run: |
+          uv run --isolated --no-project --python 3.11 --with dist/*.whl \
+            python -c 'from cocomem import __version__, pipeline; pipeline.check_cocoindex(); print(__version__)'
+
+      - name: Store the distribution packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+  publish-to-testpypi:
+    name: Publish to TestPyPI
+    if: github.event_name == 'workflow_dispatch' && inputs.test_pypi_only
+    needs:
+      - build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/cocomem
+    permissions:
+      id-token: write
+    steps:
+      - name: Download all the dists
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish distribution to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-to-pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'release'
+    needs:
+      - build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/cocomem
+    permissions:
+      id-token: write
+    steps:
+      - name: Download all the dists
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish distribution to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    name: Upload distribution to GitHub Release
+    needs:
+      - publish-to-pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all the dists
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Upload distributions to GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          gh release upload
+          '${{ github.ref_name }}' dist/*
+          --repo '${{ github.repository }}'

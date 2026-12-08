@@ -6,3 +6,6 @@ dist/
 .mypy_cache/
 .ruff_cache/
 *.egg-info/
+
+# Written by hatch-vcs at build time.
+src/cocomem/_version.py

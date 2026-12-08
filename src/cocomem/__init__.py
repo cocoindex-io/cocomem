@@ -1,3 +1,5 @@
 """cocomem: search the session history of your coding agents."""
 
-__version__ = "0.1.0"
+from cocomem._version import __version__
+
+__all__ = ["__version__"]
