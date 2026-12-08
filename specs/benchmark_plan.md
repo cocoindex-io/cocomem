@@ -1,4 +1,8 @@
-# Benchmark plan: LongMemEval V1-S slice
+# Benchmark plan: LongMemEval V1 (S and M)
+
+This plan covers LongMemEval V1-S and V1-M; both have run, V1-M on the same 60 questions with V1-S's harness (section 15). The section after the results says which benchmarks we run and why. BEAM has its own plan, [beam_plan.md](beam_plan.md).
+
+## V1-S status and results
 
 Status: the harness is built (`bench/longmemeval/`), and all 60 slice questions are converted, indexed for both history layouts, and pass both checks. The pilot and the slice ran on 2026-12-08 in all five arms (section 2), with cocomem `223c2a7`. Reports: `~/cocomem-bench/runs/pilot/report.md` and `~/cocomem-bench/runs/slice/report.md`. The repeats (section 8) have not run.
 
@@ -40,6 +44,27 @@ Status: the harness is built (`bench/longmemeval/`), and all 60 slice questions 
 - A harness fault found and fixed in the pilot: an index rebuilt during a run made `cocomem` report "not set up" mid-run. Index builds now leave a marker; a run will not start on an index being built, and a run whose index changed during it is set aside and redone. The six affected B2 runs were redone.
 
 cocomem under test: `223c2a7` (main after PR #2), installed in the benchmark's own environment and recorded in every cocomem-arm result.
+
+## Which benchmarks, and why
+
+The article that prompted this work ([The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)) runs five benchmarks, to place one memory system against others on public leaderboards. Our question is different: does cocomem make Claude Code better or cheaper at using its own history, compared with Claude Code alone (section 1)? So we choose benchmarks by these criteria:
+
+1. **It answers our question.** It can compare Claude Code with and without cocomem on the same history, with the same model and judge. A leaderboard position alone does not count.
+2. **It adds something the benchmarks already run cannot show.** For example, more history, a different shape of history, or memory the agent must decide to use without being asked.
+3. **cocomem can index it as it is.** Its history is text that converts to Claude Code session files without loss that matters. cocomem indexes text only.
+4. **It fits the harness.** Questions or tasks can run through headless Claude Code in the sandbox, and there is an official grader or judge prompt we may reuse.
+5. **The cost is in proportion.** The effort to build and the price to run are worth what it can show.
+
+| Benchmark | What it adds | Criteria not met | Decision |
+|---|---|---|---|
+| LongMemEval V1-S | The base case: about 48 chat sessions per question, a public dataset (MIT) and an official judge | None | **Done** (results above) |
+| LongMemEval V1-M | The same questions with about ten times the history (1.5M tokens per question). Tests whether cocomem's advantage grows with history size. Pairs question by question with V1-S | None | **Done** (section 15): the cost ratio holds; accuracy is level or slightly behind raw files |
+| BEAM, 1M and 10M tokens | One very long conversation instead of many sessions, up to 10M tokens. Close to an agent reading back its own long session after compaction | 4 in part: rubric grading, and the conversion needs work | **Planned** ([beam_plan.md](beam_plan.md)) |
+| Continual Learning Bench | Tasks, not questions: the agent is never told to look at its history, so it tests whether cocomem gets used unprompted | 4: it has its own agent loop, which would need Claude Code plugged in | **Deferred.** The coding-session evaluation below covers this question first |
+| DolphinBench | A public leaderboard with Mem0, Supermemory and others | 1 and 4: a comparable score needs its own harness and OpenAI models | **Not planned**, unless a leaderboard placement is wanted |
+| LongMemEval V2 | Web and enterprise agent trajectories | 3: its trajectories rely on screenshots | **Not planned** |
+
+All of these are chat or agent histories, not coding sessions, and their questions say they are about the past. The evaluation that fits cocomem's use best is one built from real coding-agent history, as [product_proposal.md](product_proposal.md) section 8 asks for. It meets criteria 1 to 3 by construction and is being designed separately.
 
 ## 1. Question
 
@@ -211,10 +236,12 @@ A new top-level folder, outside the package and not shipped in the wheel. The sc
 
 ```
 bench/longmemeval/
-  common.py       paths and shared helpers
-  make_slice.py   draw the slice and the pilot -> slice.json
-  convert.py      dataset -> session files, and the conversion check
-  build_index.py  session files -> one cocomem index per question, and the index check
+  common.py       paths, splits, history layouts and shared helpers
+  make_slice.py   draw the slice and the pilot on S -> slice.json
+  extract_items.py  a split's slice questions -> one file each, checked against S
+  convert.py      dataset -> session files, and the conversion check (--check-only)
+  build_index.py  session files -> one cocomem index per question and layout, and the
+                  index check (--layout work|home, --jobs N)
   sandbox.py      the bwrap sandbox
   run.py          question x arm -> transcript, answer, usage, checks
   grade.py        answer -> verdict
@@ -223,13 +250,23 @@ bench/longmemeval/
   slice.json      the 60 question ids, the pilot and the seed
 ```
 
-Everything else lives under `$COCOMEM_BENCH_DIR` (default `~/cocomem-bench`): `data/` (the dataset), `venv/` (cocomem at the commit under test), `work/<question_id>/` (history, index and check reports), `runs/<run>/<arm>/<question_id>/` (transcript, result, grade). The slice needs well under 1 GB.
+Everything else lives under `$COCOMEM_BENCH_DIR` (default `~/cocomem-bench`): `data/` (the datasets, and `items-<split>/` with the slice's questions), `venv/` (cocomem at the commit under test), `work/<question_id>/` for S and `work-m/<question_id>/` for M (history, indexes and check reports), `runs/<run>/<arm>/<question_id>/` (transcript, result, grade). The S slice needs well under 1 GB; the M slice about 3 GB.
+
+Every script works on one split, chosen with `COCOMEM_BENCH_SPLIT` (`s` by default, or `m`). A run records its split, and `run.py` refuses to add runs of another split to it.
 
 ```bash
 B=~/cocomem-bench; S=bench/longmemeval
 $B/venv/bin/python -I $S/run.py --run pilot --pilot
 $B/venv/bin/python -I $S/grade.py --run pilot
 $B/venv/bin/python -I $S/report.py --run pilot > $B/runs/pilot/report.md
+
+# V1-M, once: the questions, the session files, the indexes for both layouts
+export COCOMEM_BENCH_SPLIT=m
+$B/venv/bin/python -I $S/extract_items.py
+$B/venv/bin/python -I $S/convert.py
+$B/venv/bin/python -I $S/build_index.py --layout work --jobs 8
+$B/venv/bin/python -I $S/build_index.py --layout home --jobs 8
+$B/venv/bin/python -I $S/run.py --run m-slice --arms a1,a2,b2 --concurrency 4
 ```
 
 ## 13. Done when
@@ -252,3 +289,35 @@ $B/venv/bin/python -I $S/report.py --run pilot > $B/runs/pilot/report.md
 
   The runner reads the token from that file, refuses it if others can read it, and passes it only into the sandbox's environment. It is never printed or written to a result.
 - **The subscription's usage before the pilot**, from `/usage`, to size the slice afterwards (section 8).
+
+## 15. LongMemEval V1-M
+
+**Why.** V1-S has about 48 sessions per question; real histories have hundreds or thousands. V1-M asks the same questions over about ten times the history, so it tests whether cocomem's advantage grows with history size (section "Which benchmarks, and why").
+
+**Data.** `longmemeval_m_cleaned.json` from the same Hugging Face dataset (2.7 GB, sha256 `9d79e552…ee495f`). The slice is the same 60 question ids as on S, so the two splits pair up question by question. `extract_items.py` checks that each question, its type, its answer and the sessions that hold the answer are the same as in S. The question's date is not: M dates 9 of the 60 questions to another day, to fit its longer history, and the runs use M's dates. Per question: median 476 sessions and 4,890 turns (S: 48 and 500).
+
+**Conversion and indexes.** Unchanged from S. All 60 questions pass the conversion check. 17 turns exceed cocomem's 16,000-character cap, none in a session that holds the answer. Each index takes about 11 s to build and 25 MB on disk; all 120 (60 questions, two layouts) pass the index check.
+
+**Arms.** A1, A2 and B2. A0 and B1 measure whether the agent finds the history at all, which history size does not change, so they are not rerun.
+
+**Pilot** (6 questions × 3 arms, all clean): A1 6/6, A2 6/6, B2 5/6. Median cost per question: A1 $0.050, A2 $0.031, B2 $0.040 (on S: $0.037, $0.017, $0.025). A2 against A1: cost 0.49 (95% interval 0.28 to 0.70), tokens 0.59, tool calls 0.59. Report: `~/cocomem-bench/runs/m-pilot/report.md`.
+
+**Slice result** (60 questions × 3 arms = 180 runs, all clean; report `~/cocomem-bench/runs/m-slice/report.md`):
+
+| Arm | Right (judge) | On S | Median cost (estimate) | Median tokens | Median tool calls | Median tool output |
+|---|---|---|---|---|---|---|
+| A1 raw files, named in the prompt | 56/60 | 58/60 | $0.046 | 42,840 | 4 | 13.1K chars |
+| A2 cocomem, named in the prompt | 53/60 | 58/60 | $0.025 | 30,708 | 2 | 8.9K chars |
+| B2 cocomem installed, out of the box | 51/60 | 57/60 | $0.029 | 29,612 | 3 | 8.2K chars |
+
+- **Cost:** the same ratio as on S. A2 used 0.51 of A1's cost (95% interval 0.46 to 0.58), 0.68 of the tokens (0.61 to 0.75), 0.59 of the tool calls (0.53 to 0.66) and 0.63 of the wall time, over 60 pairs. Ten times the history raised each arm's cost by a third or less.
+- **Accuracy:** A1 is slightly ahead, against the hypothesis that cocomem's advantage grows with history. Five questions only A1 got right and two only A2 (McNemar p = 0.45), so this may be noise. Reading the five:
+  - Three are the same evidence read differently (`778164c6`, `830ce83f`, `gpt4_e414231f`): both arms found it, and A2 drew the wrong conclusion. Repeats would show whether these flip.
+  - Two are retrieval misses that come with more history:
+    - `d3ab962e`: the second hike's prompt says "trail", not "hike". A2's searches (`hike`, `hiking miles`, which needs both words) never matched it, and a 14-mile distractor that only M has filled the results. A1's `grep mile` found it.
+    - `gpt4_8279ba03`: A2 filtered that day's prompts with `LIKE '%bought%'`-style terms and missed "just got a smoker today", then settled on a distractor that says "a kitchen appliance".
+- **cocomem output:** `cocomem search -n 20` returned 20 of 48 matching events in `d3ab962e` without saying that more matched. An agent cannot tell a cut-off result list from a complete one.
+- **B2:** the brief ran in all 60 runs and the skill was loaded in 8, as on S; no run read the raw files.
+- **Judge:** I checked the ten verdicts behind the five questions only A1 got right, and agree with all ten.
+- **Size:** 7.6M tokens, $6.78 (estimate) for the 180 runs and $1.16 for the judge.
+- **Large tool outputs:** Claude Code saves a tool output over about 30,000 characters to `~/.claude/projects/-work/<session>/tool-results/` and shows a 2 KB preview. In the B arms that folder is the read-only history mount. Across both splits, one output was affected: a B1 run on S, whose output was cut at 30,000 characters instead of saved. No B2 output reached the threshold. BEAM needs a fix for this ([beam_plan.md](beam_plan.md), section 12).

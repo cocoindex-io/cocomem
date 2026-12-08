@@ -15,13 +15,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import DATASET, DATASET_SHA256, SLICE_FILE, load_dataset, write_json  # noqa: E402
+from common import (  # noqa: E402
+    DATASET,
+    DATASET_SHA256,
+    SLICE_FILE,
+    SPLIT,
+    load_dataset,
+    write_json,
+)
 
 SEED = 20261208
 PER_TYPE = 10
 
 
 def main() -> None:
+    if SPLIT != "s":
+        raise SystemExit("The slice is drawn on S; other splits use the same question ids.")
     digest = hashlib.sha256(DATASET.read_bytes()).hexdigest()
     if digest != DATASET_SHA256:
         raise SystemExit(f"{DATASET} is not the expected file (sha256 {digest})")

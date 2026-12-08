@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -140,26 +141,33 @@ def main() -> None:
     parser.add_argument("--pilot", action="store_true")
     parser.add_argument("--ids")
     parser.add_argument("--layout", choices=sorted(LAYOUTS), default="work")
+    parser.add_argument("--jobs", type=int, default=1, help="Indexes to build at once.")
     args = parser.parse_args()
     layout = LAYOUTS[args.layout]
     s = load_slice()
     ids = args.ids.split(",") if args.ids else (s["pilot"] if args.pilot else s["questions"])
     failed = 0
-    for qid in ids:
-        report = build(qid, layout)
-        write_json(WORK_DIR / qid / f"{layout.index_name}.json", report)
-        print(
-            f"{qid} [{args.layout}]: {'ok' if report['ok'] else 'FAILED'}: "
-            f"{report.get('events_by_kind')}"
-            + (f", {report['events_redacted']} redacted" if report.get("events_redacted") else "")
-        )
-        for problem in report["problems"]:
-            print(f"    {problem[:500]}")
-        failed += not report["ok"]
-        sys.stdout.flush()
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        reports = pool.map(lambda q: build(q, layout), ids)
+        for qid, report in zip(ids, reports, strict=True):
+            failed += show(qid, report, layout, args.layout)
     print(f"{len(ids) - failed} of {len(ids)} indexes pass the check")
     if failed:
         raise SystemExit(1)
+
+
+def show(qid: str, report: dict[str, Any], layout: Layout, layout_name: str) -> bool:
+    """Save and print one index's check. True when it failed."""
+    write_json(WORK_DIR / qid / f"{layout.index_name}.json", report)
+    print(
+        f"{qid} [{layout_name}]: {'ok' if report['ok'] else 'FAILED'}: "
+        f"{report.get('events_by_kind')}"
+        + (f", {report['events_redacted']} redacted" if report.get("events_redacted") else "")
+    )
+    for problem in report["problems"]:
+        print(f"    {problem[:500]}")
+    sys.stdout.flush()
+    return not report["ok"]
 
 
 if __name__ == "__main__":

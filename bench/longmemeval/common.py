@@ -16,9 +16,41 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 BENCH_DIR = Path(os.environ.get("COCOMEM_BENCH_DIR", Path.home() / "cocomem-bench"))
-DATASET = BENCH_DIR / "data" / "longmemeval_s_cleaned.json"
-DATASET_SHA256 = "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
-WORK_DIR = BENCH_DIR / "work"
+
+
+@dataclass(frozen=True)
+class Split:
+    """One LongMemEval V1 split: the same 500 questions, with more or less history."""
+
+    file: str  # under data/, from huggingface.co/datasets/xiaowu0162/longmemeval-cleaned
+    sha256: str
+    work: str  # the work folder under BENCH_DIR
+
+
+SPLITS = {
+    # About 48 sessions (115K tokens) of history per question.
+    "s": Split(
+        "longmemeval_s_cleaned.json",
+        "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+        "work",
+    ),
+    # About ten times the history per question (1.5M tokens).
+    "m": Split(
+        "longmemeval_m_cleaned.json",
+        "9d79e5524794a2e6900a3aa9cb7d9152c5a3e8319c9a87c25494ba1eacee495f",
+        "work-m",
+    ),
+}
+# Every script works on one split, chosen with COCOMEM_BENCH_SPLIT (default s).
+SPLIT = os.environ.get("COCOMEM_BENCH_SPLIT", "s")
+if SPLIT not in SPLITS:
+    raise SystemExit(f"COCOMEM_BENCH_SPLIT must be one of {sorted(SPLITS)}, not {SPLIT!r}")
+DATASET = BENCH_DIR / "data" / SPLITS[SPLIT].file
+DATASET_SHA256 = SPLITS[SPLIT].sha256
+# The slice's questions, one file each, written by extract_items.py. Loading the M file
+# whole takes a minute and many GB, so the scripts read these when they exist.
+ITEMS_DIR = BENCH_DIR / "data" / f"items-{SPLIT}"
+WORK_DIR = BENCH_DIR / SPLITS[SPLIT].work
 RUNS_DIR = BENCH_DIR / "runs"
 VENV = BENCH_DIR / "venv"
 TOKEN_FILE = BENCH_DIR / "oauth-token"
@@ -74,6 +106,8 @@ def load_dataset() -> list[dict[str, Any]]:
 
 def items_by_id(ids: list[str]) -> dict[str, dict[str, Any]]:
     wanted = set(ids)
+    if all((ITEMS_DIR / f"{q}.json").is_file() for q in wanted):
+        return {q: read_json(ITEMS_DIR / f"{q}.json") for q in wanted}
     found = {item["question_id"]: item for item in load_dataset() if item["question_id"] in wanted}
     missing = wanted - found.keys()
     if missing:

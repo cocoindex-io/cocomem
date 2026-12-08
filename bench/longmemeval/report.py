@@ -109,7 +109,9 @@ def main() -> None:
     run_dir = RUNS_DIR / args.run
     data = load(run_dir)
     arms = sorted(data)
-    lines: list[str] = [f"# LongMemEval V1-S: run `{args.run}`", ""]
+    config = read_json(run_dir / "config.json")
+    split = str(config.get("split", "s")).upper()
+    lines: list[str] = [f"# LongMemEval V1-{split}: run `{args.run}`", ""]
     lines += ["Arms: " + "; ".join(f"{a} {ARM_NAMES.get(a, a)}" for a in arms) + ".", ""]
 
     lines += [

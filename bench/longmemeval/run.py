@@ -39,6 +39,7 @@ from common import (  # noqa: E402
     SANDBOX_COCOMEM_DIR,
     SANDBOX_CWD,
     SANDBOX_HOME,
+    SPLIT,
     VENV,
     WORK_DIR,
     items_by_id,
@@ -383,6 +384,7 @@ def run_one(
     record = {
         "question_id": qid,
         "question_type": item["question_type"],
+        "split": SPLIT,
         "arm": arm,
         "status": status,
         "hypothesis": result.get("result") if status == "done" else None,
@@ -462,7 +464,11 @@ def main() -> None:
                     raise SystemExit(f"{qid}: build its {spec.layout} index first")
 
     run_dir = RUNS_DIR / args.run
-    write_json(run_dir / "config.json", {**vars(args), "ids": ids, "arms": arms})
+    if (run_dir / "config.json").exists() and read_json(run_dir / "config.json").get(
+        "split"
+    ) != SPLIT:
+        raise SystemExit(f"{run_dir} holds runs of another split; choose another --run name")
+    write_json(run_dir / "config.json", {**vars(args), "split": SPLIT, "ids": ids, "arms": arms})
     jobs = [
         (arm, qid)
         for qid in ids
