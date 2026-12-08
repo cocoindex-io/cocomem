@@ -39,10 +39,9 @@ jobs:
       - name: Build package
         run: uv build
 
-      # The published metadata drops `[tool.uv.sources]`, so a user gets the
-      # CocoIndex that `dependencies` allows from PyPI, not the pinned git
-      # commit. Install the wheel the way a user would, and refuse to publish
-      # when the daemon would refuse to start on that CocoIndex.
+      # Install the wheel the way a user would, with its dependencies from
+      # PyPI, and refuse to publish when the daemon would refuse to start on
+      # the CocoIndex that resolves.
       - name: Check the wheel against CocoIndex from PyPI
         run: |
           uv run --isolated --no-project --python 3.11 --with dist/*.whl \

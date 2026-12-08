@@ -896,8 +896,8 @@ Install, `init`, the six read commands, how retention works, how to exclude, how
 
 | CocoIndex change | Effect on v1 |
 |---|---|
-| FTS5, indexes and SQL attachments in the SQLite target | Merged to CocoIndex `main` (cocoindex#2900), not yet in a release. cocomem builds against that commit and declares its full-text index, nine secondary indexes and one view through it |
-| Debounce and concurrent dispatch in `walk_dir` | Merged to CocoIndex `main` (cocoindex#2899), not yet in a release. cocomem builds against that commit and passes `debounce` of 300 ms with a maximum wait of 2 s |
+| FTS5, indexes and SQL attachments in the SQLite target | Released in CocoIndex 1.4.0 (cocoindex#2900), the lowest version cocomem allows. cocomem declares its full-text index, nine secondary indexes and one view through it |
+| Debounce and concurrent dispatch in `walk_dir` | Released in CocoIndex 1.4.0 (cocoindex#2899). cocomem passes `debounce` of 300 ms with a maximum wait of 2 s |
 | Free-threaded slowdown (issue #2898) | Not needed to ship. Until fixed, cocomem warns on free-threaded builds |
 
 ## Decisions made here that the proposal left open
