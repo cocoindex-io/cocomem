@@ -255,6 +255,28 @@
       "b10m-04-preference_following-1",
       "b10m-04-summarization-1",
       "b10m-04-temporal_reasoning-1"
+    ],
+    "lookback": [
+      "b10m-01-instruction_following-1",
+      "b10m-01-preference_following-2",
+      "b10m-02-instruction_following-2",
+      "b10m-02-preference_following-1",
+      "b10m-03-instruction_following-1",
+      "b10m-03-preference_following-1",
+      "b10m-04-instruction_following-2",
+      "b10m-04-preference_following-2",
+      "b10m-05-instruction_following-2",
+      "b10m-05-preference_following-1",
+      "b10m-06-instruction_following-1",
+      "b10m-06-preference_following-2",
+      "b10m-07-instruction_following-2",
+      "b10m-07-preference_following-1",
+      "b10m-08-instruction_following-1",
+      "b10m-08-preference_following-2",
+      "b10m-09-instruction_following-1",
+      "b10m-09-preference_following-1",
+      "b10m-10-instruction_following-1",
+      "b10m-10-preference_following-1"
     ]
   }
 }

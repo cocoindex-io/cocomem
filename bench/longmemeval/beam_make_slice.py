@@ -7,6 +7,9 @@
 - 10M: all 10 conversations.
 - From each conversation, one question per ability, drawn from its two: 10 questions.
 - Pilot: the first conversation drawn at each size, all 10 of its slice questions.
+- Look-back set (10M only, specs/lookback_plan.md): for each conversation, the instruction
+  and preference questions the slice did not draw, 20 in all. No random draw, so the slice
+  itself is unchanged.
 
 Writes slice-beam.json, which is committed before any run.
 """
@@ -25,6 +28,7 @@ from common import BENCH_DIR, HERE, write_json  # noqa: E402
 SEED = 20261209
 ID_RESTARTS = {"b1m-05", "b1m-26", "b1m-33", "b1m-34"}
 CONVERSATIONS_1M = 10
+LOOKBACK_ABILITIES = ("instruction_following", "preference_following")
 
 
 def items(split: str) -> dict[str, list[dict[str, object]]]:
@@ -55,11 +59,21 @@ def main() -> None:
     histories_1m = rng.sample(eligible, CONVERSATIONS_1M)
     histories_10m = sorted(items("beam-10m"))
     rng.shuffle(histories_10m)
+    # 1M is drawn before 10M, as when the slice was first made: the order fixes the draw.
+    s1 = draw("beam-1m", histories_1m, rng)
+    s10 = draw("beam-10m", histories_10m, rng)
+    drawn = {str(q) for q in s10["questions"]}  # type: ignore[attr-defined]
+    s10["lookback"] = sorted(
+        str(item["question_id"])
+        for hid in histories_10m
+        for item in items("beam-10m")[hid]
+        if item["question_type"] in LOOKBACK_ABILITIES and item["question_id"] not in drawn
+    )
     slice_ = {
         "seed": SEED,
         "dataset": "Mohammadta/BEAM 3205395e (1M), Mohammadta/BEAM-10M 9b209619 (10M)",
-        "beam-1m": draw("beam-1m", histories_1m, rng),
-        "beam-10m": draw("beam-10m", histories_10m, rng),
+        "beam-1m": s1,
+        "beam-10m": s10,
     }
     write_json(HERE / "slice-beam.json", slice_)
     for split in ("beam-1m", "beam-10m"):
