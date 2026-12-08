@@ -1,0 +1,115 @@
+"""Paths, constants and small helpers shared by the LongMemEval scripts.
+
+Scripts here read a downloaded dataset, so they run with ``python -I``. ``-I`` leaves the
+script's own folder off ``sys.path``, so each script adds this folder itself.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+BENCH_DIR = Path(os.environ.get("COCOMEM_BENCH_DIR", Path.home() / "cocomem-bench"))
+DATASET = BENCH_DIR / "data" / "longmemeval_s_cleaned.json"
+DATASET_SHA256 = "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+WORK_DIR = BENCH_DIR / "work"
+RUNS_DIR = BENCH_DIR / "runs"
+VENV = BENCH_DIR / "venv"
+TOKEN_FILE = BENCH_DIR / "oauth-token"
+SLICE_FILE = HERE / "slice.json"
+PROMPTS_DIR = HERE / "prompts"
+
+# a0 no history; a1 raw files, a2 cocomem, both named in the prompt; b1 raw files and
+# b2 cocomem installed, both out of the box. See run.ARM_SPECS.
+ARMS = ("a0", "a1", "a2", "b1", "b2")
+# Inside the sandbox every question sees the same paths.
+SANDBOX_CWD = "/work"
+SANDBOX_HOME = "/home/agent"
+SANDBOX_COCOMEM_DIR = "/cocomem"
+HISTORY_REL = "history/projects"
+# Claude Code's folder name for a working directory: every character that is not a
+# letter or digit becomes "-".
+CWD_SLUG = "-work"
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Where an arm finds the question's history, and the cocomem index built for it."""
+
+    host_subpath: str  # under work/<question_id>/
+    mount_at: str  # inside the sandbox
+    source_root: str  # the cocomem source: a Claude Code ``projects`` folder
+    index_name: str  # the index folder under work/<question_id>/
+
+
+LAYOUTS = {
+    # Next to the agent, named in its prompt.
+    "work": Layout(
+        "history", f"{SANDBOX_CWD}/history", f"{SANDBOX_CWD}/history/projects", "cocomem"
+    ),
+    # Where Claude Code keeps its own sessions for /work. Nothing in the prompt names it.
+    "home": Layout(
+        f"history/projects/{CWD_SLUG}",
+        f"{SANDBOX_HOME}/.claude/projects/{CWD_SLUG}",
+        f"{SANDBOX_HOME}/.claude/projects",
+        "cocomem-home",
+    ),
+}
+
+# A fixed namespace, so the same question always gets the same session ids.
+SESSION_NAMESPACE = uuid.UUID("6f1d3c52-0b0e-4c55-9a43-7f3f6f0f5a11")
+
+
+def load_dataset() -> list[dict[str, Any]]:
+    with DATASET.open(encoding="utf-8") as f:
+        data: list[dict[str, Any]] = json.load(f)
+    return data
+
+
+def items_by_id(ids: list[str]) -> dict[str, dict[str, Any]]:
+    wanted = set(ids)
+    found = {item["question_id"]: item for item in load_dataset() if item["question_id"] in wanted}
+    missing = wanted - found.keys()
+    if missing:
+        raise SystemExit(f"not in the dataset: {sorted(missing)}")
+    return found
+
+
+def load_slice() -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(SLICE_FILE.read_text(encoding="utf-8"))
+    return data
+
+
+def session_uuid(question_id: str, index: int, haystack_session_id: str) -> str:
+    # The index is part of the name: 13 questions repeat a haystack session id.
+    return str(uuid.uuid5(SESSION_NAMESPACE, f"{question_id}/{index}/{haystack_session_id}"))
+
+
+def parse_lme_date(text: str) -> datetime:
+    """``2023/05/20 (Sat) 02:21`` as a UTC time. The dataset gives no zone."""
+    return datetime.strptime(text, "%Y/%m/%d (%a) %H:%M").replace(tzinfo=UTC)
+
+
+def iso(t: datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def turn_time(session_start: datetime, turn_index: int) -> datetime:
+    return session_start + timedelta(seconds=turn_index)
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def read_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
