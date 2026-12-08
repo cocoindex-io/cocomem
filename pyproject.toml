@@ -50,6 +50,9 @@ cocoindex = { git = "https://github.com/cocoindex-io/cocoindex", rev = "e393f8b5
 [tool.hatch.version]
 source = "vcs"
 fallback-version = "999.0.0"
+# PyPI and TestPyPI refuse a local version (`+g<hash>`), which a build off a tag
+# would otherwise carry, such as a TestPyPI run from a branch.
+raw-options = { local_scheme = "no-local-version" }
 
 [tool.hatch.build.hooks.vcs]
 version-file = "src/cocomem/_version.py"
