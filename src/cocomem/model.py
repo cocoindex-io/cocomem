@@ -77,8 +77,8 @@ class SessionRow:
     parent_session_id: str | None = col("Set for a subagent transcript")
     agent_name: str | None = col("Name the agent recorded for itself, when present")
     started_by: str | None = col(
-        "'user', or 'agent' when another agent or session started it; NULL when the log "
-        "does not say"
+        "'user' when a person typed its first prompt, 'agent' when another agent or session "
+        "started it; NULL when the log does not say"
     )
     project_id: str = col("'host/owner/repo', or 'path:/abs/root' when there is no remote")
     project_name: str = col("Last component of the project id")
@@ -127,7 +127,10 @@ class TurnRow:
     prompt: str = col("The prompt or task text that started the turn, redacted and capped")
     answer: str | None = col("Last assistant text of the turn")
     n_tool_calls: int = col("tool_call events in the turn")
-    n_files_edited: int = col("Distinct files edited or written in the turn")
+    n_files_edited: int = col(
+        "Distinct files edited, written or deleted in the turn; not files a git command "
+        "changed, and not refused edits"
+    )
 
 
 @dataclass

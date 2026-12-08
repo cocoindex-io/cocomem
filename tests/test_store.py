@@ -1323,18 +1323,18 @@ def test_query_notes_a_filter_that_reads_all_the_text(
         found = store.run_query(reader, with_alias)
         assert (found.columns, found.rows) == (["seq"], [(0,)])
         assert found.notes == [
-            "note: this query reads the text of every event with LIKE. To match whole words, "
-            "use the full-text index, which is much faster: JOIN events_fts ON "
+            "note: this query reads the text of every row with LIKE. To match whole words, use "
+            "the full-text index over events.text, which is much faster: JOIN events_fts ON "
             "events_fts.rowid = e.rowid WHERE events_fts MATCH '\"merge queue\"'. MATCH finds "
-            "whole words and ignores punctuation and case, so it can return more rows; keep "
-            "your LIKE as a second condition when the exact text matters. LIKE alone is only "
-            "needed for a pattern that starts or ends inside a word."
+            "whole words and ignores punctuation and case, so it can return other rows than "
+            "LIKE: more, or fewer when the pattern is part of a word. Keep your LIKE as a "
+            "second condition when the exact text matters; LIKE alone is only needed for a "
+            "pattern that starts or ends inside a word."
         ]
 
         for sql in (
             "SELECT seq FROM events WHERE text LIKE '%merge%'",
             "select seq from events where lower(text) like '%merge%'",
-            "SELECT e.seq FROM events AS e WHERE e.kind != 'x' AND e.text NOT LIKE '%merge%'",
             "SELECT seq FROM events WHERE (text LIKE '%queue%' OR text LIKE '%main%')",
             "SELECT seq FROM events WHERE text GLOB '*merge*'",
             "SELECT seq FROM events WHERE instr(text, 'merge') > 0",
@@ -1367,6 +1367,10 @@ def test_query_notes_a_filter_that_reads_all_the_text(
             # The rows are found through an index: the text of one session is not much to read.
             f"SELECT seq FROM events WHERE {one_session} AND text LIKE '%merge%' ORDER BY seq",
             f"SELECT seq FROM commands WHERE {one_session} AND command LIKE '%merge%'",
+            # "Does not contain" has no full-text form.
+            "SELECT e.seq FROM events AS e WHERE e.kind != 'x' AND e.text NOT LIKE '%merge%'",
+            # A statement too long to have been written by hand is not analysed.
+            "SELECT seq FROM events WHERE text LIKE '%merge%' AND " + "seq >= 0 AND " * 400 + "1",
             # The pattern has no word in it, and the full-text index holds words.
             "SELECT seq FROM events WHERE text LIKE '%->%'",
             # No filter on text at all.
@@ -1408,7 +1412,7 @@ def test_query_notes_a_filter_that_reads_all_the_text(
         with pytest.raises(store.QueryRefused) as stopped:
             store.run_query(reader, slow, timeout_s=0.3)
         assert "was stopped" in str(stopped.value)
-        assert "\nnote: this query reads the text of every event" in str(stopped.value)
+        assert "\nnote: this query reads the text of every row" in str(stopped.value)
         assert reader.conn.in_transaction
 
         # In the text of the result there is no note; in JSON it is in a list of its own.

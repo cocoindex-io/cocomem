@@ -244,7 +244,7 @@ def test_query_says_when_it_reads_all_the_text(indexed: Paths) -> None:
     result = cocomem("query", scan)
     assert result.returncode == 0
     assert result.stdout.split() == ["seq", "---", "0", "3", "0"]
-    assert result.stderr.startswith("note: this query reads the text of every event with LIKE.")
+    assert result.stderr.startswith("note: this query reads the text of every row with LIKE.")
     assert "events_fts MATCH '\"wallaby test\"'" in result.stderr
 
     as_json = cocomem("query", "--json", scan)

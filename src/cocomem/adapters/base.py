@@ -176,7 +176,8 @@ def split_harness_prefix(text: str, tags: frozenset[str]) -> tuple[list[Wrapper]
 
     A wrapper is a closed block ``<tag ...>...</tag>`` whose tag is in ``tags``, or a
     paragraph that starts with ``[Referenced session:``, which ends at the first blank
-    line. Wrappers are taken one after another until the text starts with something else,
+    line (at the end of its first line when no blank line follows). Wrappers are taken one
+    after another until the text starts with something else,
     so a tag that is not in ``tags``, or one with no closing tag, stays in the rest.
 
     Returns the wrappers, the text they cover, and the rest. With no wrapper the rest is
@@ -185,7 +186,9 @@ def split_harness_prefix(text: str, tags: frozenset[str]) -> tuple[list[Wrapper]
     wrappers: list[Wrapper] = []
     pos = 0
     while True:
-        start = len(text) - len(text[pos:].lstrip())
+        start = pos
+        while start < len(text) and text[start].isspace():
+            start += 1
         end: int | None = None
         match = _OPEN_TAG_RE.match(text, start)
         if match is not None and match.group(1) in tags:
@@ -198,7 +201,13 @@ def split_harness_prefix(text: str, tags: frozenset[str]) -> tuple[list[Wrapper]
                 )
         elif text.startswith(_REFERENCED_SESSION_HEADER, start):
             blank = _BLANK_LINE_RE.search(text, start)
-            end = blank.start() if blank is not None else len(text)
+            if blank is not None:
+                end = blank.start()
+            else:
+                # No blank line marks where the header ends. Take its first line only, so
+                # that text the user typed under it is not lost with it.
+                line_end = text.find("\n", start)
+                end = len(text) if line_end < 0 else line_end
             header = text[start:end]
             wrappers.append(Wrapper(None, header, header))
         if end is None:

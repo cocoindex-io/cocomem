@@ -76,6 +76,9 @@ _KNOWN_UNUSED_TYPES = frozenset(
 # Blocks the harness writes at the start of a user-role text.
 _WRAPPER_TAGS = frozenset(
     {
+        "bash-input",
+        "bash-stdout",
+        "bash-stderr",
         "system-reminder",
         "ide_opened_file",
         "ide_selection",

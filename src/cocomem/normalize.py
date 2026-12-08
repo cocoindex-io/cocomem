@@ -16,6 +16,7 @@ import os
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from cocomem.model import (
@@ -29,6 +30,7 @@ from cocomem.model import (
     KIND_TOOL_RESULT,
     LINK_COMMIT,
     LINK_PR,
+    OP_DELETE,
     OP_EDIT,
     OP_READ,
     OP_WRITE,
@@ -89,6 +91,7 @@ _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _FIRST_WORD_RE = re.compile(r"""(?:"([^"]*)"|'([^']*)'|([^\s;&|()<>]+))""")
 
 # An ISO 8601 date and time, as both agents write it.
+_STORED_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
 _TIMESTAMP_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
 )
@@ -121,10 +124,41 @@ class _Place(NamedTuple):
 # Git commands that rewrite files of the working tree. The log then reports every file they
 # changed, often hundreds; those are changes on disk, not edits.
 _GIT_MOVES_FILES = re.compile(
-    r"\bgit(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+"
-    r"(checkout|switch|pull|merge|rebase|reset|stash|cherry-pick|revert|restore|clone|am|apply"
-    r"|worktree)\b"
+    r"""(?:git(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--?[\w-]+(?:=\S+)?))*\s+
+        (?:checkout|switch|pull|merge|rebase|reset|stash|cherry-pick|revert|restore|clone
+           |worktree)
+      |gh\s+pr\s+checkout)\b""",
+    re.VERBOSE,
 )
+_COMMAND_SEPARATORS = re.compile(r"&&|\|\||[;|\n]")
+
+
+# Programs that only read or print, which often accompany a git command (`git pull | tail`).
+_READ_ONLY_PROGRAMS = frozenset(
+    "cd git gh echo printf tail head grep egrep rg wc cat ls pwd true sort uniq cut export "
+    "test [ sleep date".split()
+)
+_WRITES_A_FILE = re.compile(r"(?<![0-9&])>{1,2}(?!&)\s*(?!/dev/null)\S")
+
+
+def moves_files_with_git(command: str) -> bool:
+    """Whether a shell command changed files only by having git rewrite the working tree.
+
+    True when one part of the command is a git command that rewrites the tree (checkout,
+    pull, merge, rebase, reset, stash, ...) and every other part only reads or prints
+    (`cd`, another git command, `echo`, `tail`, `grep`, ...) and writes no file. A command
+    that also runs anything else (`git checkout -b x && sed -i ...`) may have edited the
+    files itself, so it does not count: its changes stay edits. Applying a patch
+    (`git apply`, `git am`) is an edit too.
+    """
+    parts = [part.strip() for part in _COMMAND_SEPARATORS.split(command) if part.strip()]
+    if not parts:
+        return False
+    for part in parts:
+        words = part.split(None, 1)
+        if words[0] not in _READ_ONLY_PROGRAMS or _WRITES_A_FILE.search(part):
+            return False
+    return any(_GIT_MOVES_FILES.match(part) for part in parts)
 
 
 def _command_text(call: RawBlock) -> str:
@@ -251,7 +285,7 @@ def normalize(
                 # A file the shell command changed is a touch of the call, not of its output.
                 if block.shell_changes:
                     shell_command = _command_text(call.block) if call is not None else ""
-                    via = VIA_GIT if _GIT_MOVES_FILES.search(shell_command) else VIA_SHELL
+                    via = VIA_GIT if moves_files_with_git(shell_command) else VIA_SHELL
                     for path, op in block.shell_changes:
                         touch(path, op, 1, via, call.at if call is not None else here)
             elif kind == KIND_LINK and block.link is not None:
@@ -345,7 +379,7 @@ def normalize(
     for row in file_touches.values():
         if (
             row.turn is not None
-            and row.op in (OP_EDIT, OP_WRITE)
+            and row.op in (OP_EDIT, OP_WRITE, OP_DELETE)
             and row.ok != 0
             and row.via != VIA_GIT
         ):
@@ -459,8 +493,24 @@ def _redacted(value: str | None) -> str | None:
 
 
 def _timestamp(value: str | None) -> str | None:
-    """The time of a record when it has the form of a time, else None."""
-    return value if value is not None and _TIMESTAMP_RE.fullmatch(value) else None
+    """The time of a record when it has the form of a time, else None.
+
+    Times are compared as strings by every query, so every stored time has one form:
+    UTC with milliseconds, `2026-01-02T10:00:00.000Z`. A time with another offset is
+    converted, and one with no offset is taken as UTC.
+    """
+    if value is None or not _TIMESTAMP_RE.fullmatch(value):
+        return None
+    if _STORED_TIME_RE.fullmatch(value):
+        return value  # the form both agents write; nothing to do
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    moment = moment.astimezone(UTC)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
 def _capped(text: str, kind: str) -> tuple[str, bool]:

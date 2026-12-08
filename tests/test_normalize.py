@@ -663,6 +663,52 @@ def test_file_touch_ok_comes_from_the_result_of_the_call() -> None:
     assert [t.n_files_edited for t in rows.turns] == [2, 1]
 
 
+def test_files_git_brought_in_are_marked_and_not_counted_as_edits() -> None:
+    cwd = DEFAULT_CWD
+    records = [
+        claude_user("Update the branch, then fix the import."),
+        claude_assistant(
+            [
+                claude_tool_use("Bash", {"command": "git fetch && git rebase origin/main"}, id="g"),
+                claude_tool_use(
+                    "Bash", {"command": "git checkout -b fix && sed -i s/a/b/ src/c.py"}, id="s"
+                ),
+            ]
+        ),
+        claude_tool_result("g", "", bash_edit_diff=claude_bash_edit_diff(["src/a.py", "src/b.py"])),
+        claude_tool_result("s", "", bash_edit_diff=claude_bash_edit_diff(["src/c.py"])),
+    ]
+    rows = session_rows("claude-code", records)
+    assert sorted((f.path, f.via) for f in rows.file_touches) == [
+        ("src/a.py", "git"),
+        ("src/b.py", "git"),
+        ("src/c.py", "shell"),
+    ]
+    # Only the file the agent's own command changed counts as edited in the turn.
+    assert [t.n_files_edited for t in rows.turns] == [1]
+    assert all(f.abs_path.startswith(cwd) for f in rows.file_touches)
+
+
+def test_a_session_header_with_no_blank_line_keeps_the_text_under_it() -> None:
+    records = [claude_user("[Referenced session: Earlier work]\nPlease fix the import.")]
+    rows = session_rows("claude-code", records)
+    assert [(e.kind, e.text) for e in rows.events] == [
+        ("injected", "[Referenced session: Earlier work]"),
+        ("prompt", "Please fix the import."),
+    ]
+    assert [t.prompt for t in rows.turns] == ["Please fix the import."]
+
+
+def test_many_wrappers_split_in_linear_time() -> None:
+    import time
+
+    text = "<system-reminder>x</system-reminder>\n" * 60_000 + "The question."
+    started = time.perf_counter()
+    rows = session_rows("claude-code", [claude_user(text)])
+    assert time.perf_counter() - started < 5
+    assert rows.turns[0].prompt == "The question."
+
+
 def test_shell_edits_are_touches_of_the_bash_call() -> None:
     cwd = DEFAULT_CWD
     diff = claude_bash_edit_diff([f"{cwd}/src/a.py", "src/b.py"], ["src/b.py", "/elsewhere/c.py"])
@@ -804,8 +850,8 @@ def test_codex_file_change_ops_and_status() -> None:
     assert (
         events_at(rows, 2)[0].text == "add /repo/new.rs\nupdate /repo/old.rs\ndelete /repo/gone.rs"
     )
-    # Edited or written, and not refused: new.rs, old.rs and later.rs.
-    assert rows.turns[0].n_files_edited == 3
+    # Changed and not refused: new.rs, old.rs, later.rs, and gone.rs, which was deleted.
+    assert rows.turns[0].n_files_edited == 4
 
 
 # --- caps, redaction, echo removal -------------------------------------------------------
@@ -1026,18 +1072,22 @@ def test_every_string_column_is_redacted() -> None:
         assert rows.file_touches[0].path.startswith(("notes/", "src/"))
 
 
-def test_timestamps_are_kept_as_the_log_writes_them() -> None:
-    times = [
-        "2026-01-02T10:00:00.000Z",
-        "2026-01-02T10:00:01Z",
-        "2026-01-02T10:00:02.123456+00:00",
-        "2026-01-02 10:00:03",
-    ]
+def test_every_stored_time_has_one_form() -> None:
+    # Queries compare times as strings, so one form in UTC is what makes them comparable.
+    times = {
+        "2026-01-02T10:00:00.000Z": "2026-01-02T10:00:00.000Z",
+        "2026-01-02T10:00:01Z": "2026-01-02T10:00:01.000Z",
+        "2026-01-02T10:00:02.123456+00:00": "2026-01-02T10:00:02.123Z",
+        "2026-01-02 10:00:03": "2026-01-02T10:00:03.000Z",
+        "2026-01-02T19:00:04.500+09:00": "2026-01-02T10:00:04.500Z",
+    }
     records = [claude_user(f"Prompt {i}.", ts=ts) for i, ts in enumerate(times)]
     records.append(claude_user("No usable time.", ts="yesterday"))
     rows = session_rows("claude-code", records)
-    assert [e.ts for e in rows.events] == [*times, None]
-    assert (rows.session.started_at, rows.session.last_event_at) == (times[0], times[-1])
+    stored = list(times.values())
+    assert [e.ts for e in rows.events] == [*stored, None]
+    assert stored == sorted(stored)
+    assert (rows.session.started_at, rows.session.last_event_at) == (stored[0], stored[-1])
 
 
 def test_lone_surrogates_do_not_reach_the_store() -> None:
@@ -1205,13 +1255,23 @@ def test_echo_removal_in_codex_scripts() -> None:
     [
         ("git checkout main", "git"),
         ("cd /repo && git -C . pull --rebase origin main", "git"),
+        ('git -C "/a b" checkout x', "git"),
+        ("git fetch origin && git rebase origin/main", "git"),
         ("git stash pop", "git"),
+        ("gh pr checkout 12", "git"),
+        ("git rebase origin/main 2>&1 | tail -3", "git"),
+        ("git pull >/dev/null && echo done", "git"),
+        ("git checkout main; echo x > notes.txt", "shell"),
         ("python3 fix.py", "shell"),
         ("git status && sed -i s/a/b/ src/a.py", "shell"),
+        ("git checkout -b feat && sed -i s/a/b/ src/a.py", "shell"),
+        ("git stash && ./codemod.sh && git stash pop", "shell"),
+        ("git apply fix.patch", "shell"),
         ("git commit -am 'checkout page'", "shell"),
+        ('git commit -m "docs: git reset notes" && ruff format .', "shell"),
     ],
 )
 def test_files_a_git_command_changed_are_not_edits(command: str, via: str) -> None:
-    from cocomem import normalize as normalize_module
+    from cocomem.normalize import moves_files_with_git
 
-    assert bool(normalize_module._GIT_MOVES_FILES.search(command)) == (via == "git")
+    assert moves_files_with_git(command) == (via == "git")

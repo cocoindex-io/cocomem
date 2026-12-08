@@ -1266,14 +1266,16 @@ class QueryResult:
 # --- query: a filter that reads all the text ---------------------------------------------
 
 TEXT_SCAN_NOTE = (
-    "note: this query reads the text of every event with LIKE. To match whole words, use the "
-    "full-text index, which is much faster: JOIN events_fts ON events_fts.rowid = e.rowid "
-    "WHERE events_fts MATCH '{match}'. MATCH finds whole words and ignores punctuation and "
-    "case, so it can return more rows; keep your LIKE as a second condition when the exact "
-    "text matters. LIKE alone is only needed for a pattern that starts or ends inside a word."
+    "note: this query reads the text of every row with LIKE. To match whole words, use the "
+    "full-text index over events.text, which is much faster: JOIN events_fts ON "
+    "events_fts.rowid = e.rowid WHERE events_fts MATCH '{match}'. MATCH finds whole words and "
+    "ignores punctuation and case, so it can return other rows than LIKE: more, or fewer when "
+    "the pattern is part of a word. Keep your LIKE as a second condition when the exact text "
+    "matters; LIKE alone is only needed for a pattern that starts or ends inside a word."
 )
 _WORDS_PLACEHOLDER = '"<the words>"'
 _NOTE_WORDS_CHARS = 80
+_NOTE_MAX_SQL_CHARS = 4000
 
 # The tables that hold the text of the sessions, and their text columns. A LIKE on a column
 # of a small table (sessions.title, links.ref, file_touches.path) is not worth a note.
@@ -1431,7 +1433,10 @@ def _text_filters(tokens: Sequence[_Token]) -> list[_TextFilter]:
     for i, token in enumerate(tokens):
         following = tokens[i + 1] if i + 1 < len(tokens) else None
         if token.is_word("like", "glob"):
-            end = i - 1 if i and tokens[i - 1].is_word("not") else i
+            if i and tokens[i - 1].is_word("not"):
+                # "Does not contain" has no full-text form: MATCH finds rows that have words.
+                continue
+            end = i
             refs = _column_refs(_left_operand(tokens, end))
             literal = following.text if following and following.kind == "string" else None
             wildcard: str | None = "%" if token.text == "like" else "*"
@@ -1492,6 +1497,10 @@ def text_scan_note(conn: sqlite3.Connection, sql: str) -> str | None:
     through an index, is cheap and gets no note. Nothing here changes or runs the statement;
     a statement that cannot be planned gets no note, and its own run reports the error.
     """
+    if len(sql) > _NOTE_MAX_SQL_CHARS:
+        # Reading the statement is not bounded by the query's time limit, and a statement
+        # this long was not written by hand.
+        return None
     tokens = _sql_tokens(sql)
     if any(t.is_word("match") or (t.is_name and t.text == schema.FTS_TABLE) for t in tokens):
         return None

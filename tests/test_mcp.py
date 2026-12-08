@@ -215,7 +215,7 @@ def test_query_tool_describes_the_schema_and_notes_a_scan_of_text(
     text = _call("query", {"sql": scan})
     table, note = text.split("\nnote: ")
     assert table.split() == ["seq", "---", "0", "1"]
-    assert note.startswith("this query reads the text of every event with LIKE.")
+    assert note.startswith("this query reads the text of every row with LIKE.")
     assert "MATCH '\"alpha\"'" in note
     with_index = (
         "SELECT e.seq FROM events_fts JOIN events e ON e.rowid = events_fts.rowid "

@@ -282,7 +282,8 @@ def test_claude_code_harness_text_before_the_prompt_is_split_off() -> None:
         (f"\n{REMINDER}\n{stdout}\n", [("injected", f"{REMINDER}\n{stdout}")]),
         (
             f"{first}\nno blank line ends the header",
-            [("injected", f"{first}\nno blank line ends the header")],
+            # The header's first line only: the text under it is not lost with it.
+            [("injected", first), ("prompt", "no blank line ends the header")],
         ),
         # What follows the wrappers may be a message from another session, or a harness note.
         (
