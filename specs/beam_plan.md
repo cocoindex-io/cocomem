@@ -445,3 +445,20 @@ The rubric score (the article's protocol) tells the same story within 0.03 every
 - **Size:** 500 runs, 40.7M tokens, $43 for the agents and $39 for the judge at Claude Code's API-price estimate.
 
 **Reading.** The change did what it was built to do: agents now list every match. But on this benchmark, at one run per question, it did not measurably close the 10M gap, and B2 stays furthest behind. What remains looks like how agents use what they find (aggregation, abstention, following an instruction from long ago), not whether they find it. Repeats of A1, A2 and B2 at 10M would tell whether the remaining −0.04 to −0.11 is real.
+
+## 20. Three runs at 10M on cocomem `b8dc973`
+
+Two more runs of BEAM 10M in A1, A2 and B2, combined with section 19's run: 900 runs, three for each of the 100 questions and three arms. All clean, all graded. One A1 run reached the network: asked to build a logging service, it downloaded pip from PyPI and installed FastAPI to test its code. It reached no host of the benchmark's data, so its score stands; the report lists it. `beam_report.py` now combines several runs: each question's scores and pass rate are means over its runs, its effort is the median, and the paired test is a sign test over questions. Report: `~/cocomem-bench/runs/beam-10m-v2x3-report.md`.
+
+| Arm | Official (95% interval by conversation) | Rubric | Pass (mean of 100) | Evidence seen (of 88) | Median cost |
+|---|---|---|---|---|---|
+| A1 raw files, named | 0.685 (0.632 to 0.741) | 0.694 | 77.0 | 73.3 | $0.105 |
+| A2 cocomem, named | 0.650 (0.601 to 0.703) | 0.658 | 74.0 | 67.7 | $0.065 |
+| B2 cocomem installed | 0.597 (0.537 to 0.659) | 0.601 | 68.3 | 60.0 | $0.067 |
+
+- **Named in the prompt, cocomem is a little behind raw files at 10M:** −0.035 (−0.071 to −0.002), at 0.69 of the cost, 0.80 of the tokens and 0.76 of the tool calls. On passes the two are even: A1 passed 16 questions more often, A2 14 (sign test p = 0.86). The single-run gap of section 18 (−0.080) was about half noise; the rest is real but small.
+- **Installed, cocomem is further behind:** B2 minus A2 −0.053 (−0.083 to −0.026), and B2 minus A1 −0.089 (−0.143 to −0.046), at 0.65 of A1's cost. The difference from A2 is mostly preference following (0.48 against 0.76 of 10) and instruction following (0.53 against 0.71). Those questions read as new requests ("Could you show me how to implement a login feature?"). Without the prompt saying that history matters, the agent less often looks back for an instruction or preference given long ago. It also follows the brief's `cocomem read <id>` more often (145 times, now capped by #5) than A2 (16).
+- **Where raw files still lead:** multi-session reasoning (0.33 against 0.20 and 0.22), the totals of section 18, and abstention (0.90 against 0.80 and 0.83).
+- **Size:** the two new runs: 600 runs, 56M tokens, $56 for the agents and $49 for the judge at Claude Code's API-price estimate.
+
+**Reading.** At one long 10M session, cocomem named in the prompt comes within 0.035 of an agent that greps the raw file, at about two thirds of its cost. The larger loss is out of the box: an agent that is not told history matters misses instructions and preferences from long ago. That points at the brief and the skill's description, which decide when the agent looks back, more than at search.

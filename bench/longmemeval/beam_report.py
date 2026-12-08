@@ -1,6 +1,12 @@
 """Summarize a graded BEAM run as Markdown (specs/beam_plan.md, section 11).
 
     COCOMEM_BENCH_SPLIT=beam-1m python -I bench/longmemeval/beam_report.py --run beam-1m-pilot
+    COCOMEM_BENCH_SPLIT=beam-10m python -I bench/longmemeval/beam_report.py --run r1,r2,r3
+
+With several runs of the same questions, each question's scores and pass rate are the
+mean over its runs, its effort is the median over its runs, "evidence seen" is the share
+of its runs that saw the evidence, and the paired test is an exact sign test over
+questions (McNemar's test when there is one run).
 
 - **Scores** per arm: the official score (mean per ability, then over abilities; event
   ordering by ``tau_norm``), the rubric score (the rubric mean for every ability), and the
@@ -39,16 +45,50 @@ WHOLE_READ_RE = re.compile(
 )
 
 
-def load(run_dir: Path) -> dict[str, dict[str, dict[str, Any]]]:
-    """arm -> question id -> result, with its grade and token total."""
-    out: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
-    for path in sorted(run_dir.glob("*/*/result.json")):
-        r = read_json(path)
-        g = path.parent / "grade.json"
-        r["grade"] = read_json(g) if g.exists() else {}
-        r["tokens"] = tokens(r)
-        r["dir"] = path.parent
-        out[r["arm"]][r["question_id"]] = r
+EFFORT_KEYS = ("total_cost_usd", "tokens", "tool_calls", "num_turns", "wall_s")
+
+
+def load(run_dirs: list[Path]) -> dict[str, dict[str, dict[str, Any]]]:
+    """arm -> question id -> the question's runs combined (see ``combine``)."""
+    per: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    for run_dir in run_dirs:
+        for path in sorted(run_dir.glob("*/*/result.json")):
+            r = read_json(path)
+            g = path.parent / "grade.json"
+            r["grade"] = read_json(g) if g.exists() else {}
+            r["tokens"] = tokens(r)
+            r["dir"] = path.parent
+            per[r["arm"]][r["question_id"]].append(r)
+    return {arm: {q: combine(rs) for q, rs in qs.items()} for arm, qs in per.items()}
+
+
+def combine(rs: list[dict[str, Any]]) -> dict[str, Any]:
+    """One question and arm over its runs: mean scores, pass rate, median effort."""
+
+    def mean(key: str) -> float | None:
+        values = [r["grade"].get(key) for r in rs]
+        if any(v is None for v in values):
+            return None
+        return statistics.fmean(float(v) for v in values)
+
+    done = [r for r in rs if r["status"] == "done"]
+    out: dict[str, Any] = {
+        "arm": rs[0]["arm"],
+        "question_id": rs[0]["question_id"],
+        "question_type": rs[0]["question_type"],
+        "runs": rs,
+        "status": "done" if done else rs[0]["status"],
+        "grade": {
+            "official_score": mean("official_score"),
+            "rubric_score": mean("rubric_score"),
+            "pass_rate": sum(r["grade"].get("passed") is True for r in rs) / len(rs),
+        },
+        "problems": [p for r in rs for p in r["problems"]],
+        "notes": [n for r in rs for n in r.get("notes") or []],
+    }
+    for key in EFFORT_KEYS:
+        values = [float(r[key]) for r in done if r.get(key) is not None]
+        out[key] = statistics.median(values) if values else None
     return out
 
 
@@ -122,10 +162,16 @@ def squash(text: str) -> str:
     return " ".join(text.split())
 
 
-def evidence_seen(r: dict[str, Any], evidence: list[str]) -> bool | None:
-    """Whether a tool result contains a 50-character piece of an evidence message."""
+def evidence_seen(combined: dict[str, Any], evidence: list[str]) -> float | None:
+    """The share of a question's runs whose tool output saw its evidence; None without any."""
     if not evidence:
         return None
+    runs = combined["runs"]
+    return sum(run_saw(r, evidence) for r in runs) / len(runs)
+
+
+def run_saw(r: dict[str, Any], evidence: list[str]) -> bool:
+    """Whether a tool result of the run contains a 50-character piece of an evidence message."""
     seen = squash("\n".join(tool_results(r)))
     for text in evidence:
         t = squash(text)
@@ -143,11 +189,19 @@ def main() -> None:
     if FAMILY != "beam":
         raise SystemExit("set COCOMEM_BENCH_SPLIT to beam-1m or beam-10m")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--run", required=True)
+    parser.add_argument("--run", required=True, help="A run name, or several, comma-separated.")
     args = parser.parse_args()
-    run_dir = RUNS_DIR / args.run
-    data = load(run_dir)
+    names = [n for n in args.run.split(",") if n]
+    run_dirs = [RUNS_DIR / n for n in names]
+    splits = {str(read_json(d / "config.json").get("split")) for d in run_dirs}
+    if splits != {SPLIT}:
+        raise SystemExit(f"the runs are of {sorted(splits)}, not only {SPLIT}")
+    data = load(run_dirs)
     arms = sorted(data)
+    counts = {len(r["runs"]) for arm in arms for r in data[arm].values()}
+    if len(counts) != 1:
+        raise SystemExit(f"questions have different numbers of runs: {sorted(counts)}")
+    k = counts.pop()
     qids = sorted(set.intersection(*(set(data[a]) for a in arms)))
     items = items_by_id(qids)
     history = {q: str(items[q]["history_id"]) for q in qids}
@@ -160,7 +214,14 @@ def main() -> None:
             if history[q] == hid:
                 evidence[q] = [by_id[i] for i in items[q]["evidence_ids"] if i in by_id]
 
-    lines = [f"# BEAM {SPLIT.removeprefix('beam-').upper()}: run `{args.run}`", ""]
+    title = ", ".join(f"`{n}`" for n in names)
+    lines = [f"# BEAM {SPLIT.removeprefix('beam-').upper()}: run {title}", ""]
+    if k > 1:
+        lines += [
+            f"{k} runs of each question and arm: scores and passes are means over the runs, "
+            "effort is each question's median, evidence seen counts runs.",
+            "",
+        ]
     lines += [
         f"{len(qids)} questions on {len(set(history.values()))} conversations. "
         "Arms: " + "; ".join(f"{a} {ARM_NAMES.get(a, a)}" for a in arms) + ".",
@@ -174,14 +235,14 @@ def main() -> None:
         "| Arm | Official | Rubric | Pass | Evidence seen | Ungraded |",
         "|---|---|---|---|---|---|",
     ]
-    seen: dict[str, dict[str, bool | None]] = {}
+    seen: dict[str, dict[str, float | None]] = {}
     for arm in arms:
         runs = data[arm]
         seen[arm] = {q: evidence_seen(runs[q], evidence[q]) for q in qids}
         o = official(runs, qids)
         rb = mean_of(runs, qids, "rubric_score")
         ungraded = sum(runs[q]["grade"].get("rubric_score") is None for q in qids)
-        passes = sum(runs[q]["grade"].get("passed") is True for q in qids)
+        passes = sum(runs[q]["grade"]["pass_rate"] for q in qids)
         cells = []
         for value, score_of in (
             (o, lambda s, r=runs: official(r, s)),
@@ -194,8 +255,8 @@ def main() -> None:
                 cells.append(f"{value:.3f} ({lo:.3f} to {hi:.3f})")
         with_evidence = [v for v in seen[arm].values() if v is not None]
         lines.append(
-            f"| {arm} | {cells[0]} | {cells[1]} | {passes}/{len(qids)} "
-            f"| {sum(with_evidence)}/{len(with_evidence)} | {ungraded} |"
+            f"| {arm} | {cells[0]} | {cells[1]} | {passes:.{0 if k == 1 else 1}f}/{len(qids)} "
+            f"| {sum(with_evidence):.{0 if k == 1 else 1}f}/{len(with_evidence)} | {ungraded} |"
         )
 
     abilities = sorted({items[q]["question_type"] for q in qids})
@@ -253,20 +314,21 @@ def main() -> None:
                     f"- {treat} minus {control}, {label} (mean over questions): {d:+.3f} "
                     f"(95% interval {lo:+.3f} to {hi:+.3f})."
                 )
-        b = sum(
-            data[control][q]["grade"].get("passed") is True
-            and data[treat][q]["grade"].get("passed") is not True
-            for q in qids
-        )
-        c = sum(
-            data[treat][q]["grade"].get("passed") is True
-            and data[control][q]["grade"].get("passed") is not True
-            for q in qids
-        )
-        lines.append(
-            f"- Passes only {control}: {b}; only {treat}: {c}; "
-            f"exact McNemar p = {mcnemar_p(b, c):.3f}."
-        )
+        rate = {
+            arm: {q: data[arm][q]["grade"]["pass_rate"] for q in qids} for arm in (control, treat)
+        }
+        b = sum(rate[control][q] > rate[treat][q] for q in qids)
+        c = sum(rate[treat][q] > rate[control][q] for q in qids)
+        if k == 1:
+            lines.append(
+                f"- Passes only {control}: {b}; only {treat}: {c}; "
+                f"exact McNemar p = {mcnemar_p(b, c):.3f}."
+            )
+        else:
+            lines.append(
+                f"- Questions {control} passed more often: {b}; {treat} more often: {c}; "
+                f"exact sign test p = {mcnemar_p(b, c):.3f}."
+            )
         both = [
             q
             for q in qids
@@ -293,7 +355,7 @@ def main() -> None:
     from run import parse_stream, tool_label
 
     for arm in arms:
-        rs = [data[arm][q] for q in qids]
+        rs = [r for q in qids for r in data[arm][q]["runs"]]
         saved = sum(
             t.lstrip().startswith("<persisted-output>") for r in rs for t in tool_results(r)
         )
@@ -321,7 +383,13 @@ def main() -> None:
         for arm in arms:
             g = data[arm][q]["grade"]
             o = g.get("official_score")
-            mark = {True: "seen", False: "not seen", None: "-"}[seen[arm][q]]
+            frac = seen[arm][q]
+            if frac is None:
+                mark = "-"
+            elif k == 1:
+                mark = "seen" if frac else "not seen"
+            else:
+                mark = f"seen {round(frac * k)}/{k}"
             cells.append(f"{'-' if o is None else f'{o:.2f}'}, {mark}")
         lines.append(f"| {q} | {items[q]['question_type']} | " + " | ".join(cells) + " |")
 
