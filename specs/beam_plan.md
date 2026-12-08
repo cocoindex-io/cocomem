@@ -423,3 +423,25 @@ The rubric score (the article's protocol) tells the same story within 0.03 every
 **A deviation found afterwards.** In every run on cocomem `5d3b03a` (the three LongMemEval runs and the BEAM pilot and slice), A2's prompt carried the skill text of the older `223c2a7`, read from this repository's checkout. It lacks the two sentences PR #5 added: how to read the cut-off line of `search`, and `read --turns-from`. B2 had the right text, from the installed cocomem. The effect is not measured; it may explain part of why A2 paged on less often than B2 in BEAM (5 of 90 runs with a cut search at 10M, against 12 of 73). Since 2026-12-08 the runner takes the skill from the installed cocomem and records its sha256 in each result.
 
 **What this suggests for cocomem** (not tested here): on one very long session, an agent needs to know when a question wants every match, not the best ones. The skill could say that "how many", "list every" and "summarize all" questions call for `search --count`, paging, or `query` over `events`, and the search output could note how many matches lie beyond the page, which pull request #5 now does. A slice with repeats, or the same slice after such a change, would show whether the 10M gap closes.
+
+## 19. After the search change: rerun on cocomem `b8dc973`
+
+**The change** (cocomem pull request #6, head `b8dc973`). A cut `search` now says its hits are the best matches and that a question about every match needs the rest. When the rest would print in about 20,000 characters, it gives one command for all of it; otherwise it gives `search --list`. That is a new form that prints every match, one line each (address, time, kind, 80-character snippet), oldest first, in pages of about 24,000 characters, below the size at which Claude Code saves an output to a file. The skill and the MCP tool say when to use it. The code that merged (`af2c4d2`) differs from `b8dc973` only by an unrelated version module (pull request #7) and an equivalent refactor of `--list`'s default page size.
+
+**What ran:** BEAM 10M in A1, A2 and B2, and BEAM 1M in A2 and B2. These are the same 200 questions as section 18, one run each, 500 runs, all clean. A2 now also gets the skill text of the installed cocomem (benchmark_plan.md section 16), so A2's "before" lacked the cut-line sentences of both #5 and #6, while B2's lacked only #6's. Reports: `~/cocomem-bench/runs/beam-10m-v2/report.md`, `~/cocomem-bench/runs/beam-1m-v2/report.md`.
+
+| | Before (section 18) | After | Difference, paired, 95% interval by conversation |
+|---|---|---|---|
+| 10M A1 raw files | 0.707 | 0.694 | −0.012 (−0.042 to +0.021), the same arm rerun: run-to-run noise |
+| 10M A2 cocomem, named | 0.627 | 0.657 | +0.030 (−0.016 to +0.076) |
+| 10M B2 cocomem installed | 0.603 | 0.585 | −0.018 (−0.067 to +0.034) |
+| 1M A2 | 0.704 | 0.706 | +0.003 (−0.034 to +0.038) |
+| 1M B2 | 0.679 | 0.683 | +0.004 (−0.035 to +0.041) |
+
+- **Agents use the listing:** `search --list` appeared in 54 of 100 A2 runs and 43 of 100 B2 runs at 10M, and 64 and 36 at 1M (none before). A2's median cost at 10M rose from $0.060 to $0.071.
+- **The score barely moved.** At 10M, A2's gap to A1 run at the same time is −0.038 (−0.069 to −0.007), against −0.080 before, but A2's own gain (+0.030) is within its interval. B2 did not improve: −0.109 (−0.174 to −0.053) behind A1. At 1M nothing changed, and nothing got worse.
+- **Seeing every match is not the same as counting right.** On the problem-count question (85 problems), A2 answered 42 before and 45 after, and B2 answered 50 before and 156 after. B2 listed every match and counted too much.
+- **Noise.** Per-ability scores move by up to 0.16 between two runs of the unchanged A1 (multi-session reasoning 0.39 then 0.23, on 10 questions). Differences of 0.03 to 0.05 overall need repeated runs to settle. LongMemEval needed three runs to show its single-run gap was noise (benchmark_plan.md, main results).
+- **Size:** 500 runs, 40.7M tokens, $43 for the agents and $39 for the judge at Claude Code's API-price estimate.
+
+**Reading.** The change did what it was built to do: agents now list every match. But on this benchmark, at one run per question, it did not measurably close the 10M gap, and B2 stays furthest behind. What remains looks like how agents use what they find (aggregation, abstention, following an instruction from long ago), not whether they find it. Repeats of A1, A2 and B2 at 10M would tell whether the remaining −0.04 to −0.11 is real.

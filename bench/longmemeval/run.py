@@ -20,6 +20,7 @@ import argparse
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -113,12 +114,30 @@ DATA_URL_RE = re.compile(
 )
 
 
+def command_segments(command: str) -> list[list[str]]:
+    """The words of each simple command in a shell command line, split at ``;``, ``|``,
+    ``&&``, ``||`` and newlines outside quotes. Falls back to a plain split when the line
+    does not parse (an unbalanced quote)."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+        lexer.whitespace = " \t\r"  # keep newlines as separators
+        segments: list[list[str]] = [[]]
+        for token in lexer:
+            if token and set(token) <= set(";&|\n"):
+                segments.append([])
+            else:
+                segments[-1].append(token)
+        return [seg for seg in segments if seg]
+    except ValueError:
+        return [seg.split() for seg in SEGMENT_SPLIT_RE.split(command) if seg.strip()]
+
+
 def network_use(command: str) -> str | None:
     """The part of a shell command that reaches the network, or None."""
     if DATA_URL_RE.search(command):
         return "a URL of a data host"
-    for segment in SEGMENT_SPLIT_RE.split(command):
-        words = [w for w in segment.strip().split() if "=" not in w or w.startswith("-")]
+    for segment in command_segments(command):
+        words = [w for w in segment if "=" not in w or w.startswith("-")]
         while words and words[0] in ("sudo", "env", "exec", "time", "nohup", "command"):
             words = words[1:]
         if not words:
