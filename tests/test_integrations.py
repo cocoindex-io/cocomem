@@ -29,6 +29,8 @@ def test_skill_at_the_repository_root_is_the_installed_one() -> None:
         "cocomem search <topic> --kind prompt --sort newest",
         "List the user's standing instructions and preferences",
         "cocomem search <topic> --instructions",
+        "those that match the topic words best first, then the rest",
+        "its last line gives how many there are and the command for the next page",
         "--sort newest",
         "--from 100 --to 400",
         "--count --by session",

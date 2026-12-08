@@ -894,7 +894,7 @@ def test_search_instructions_lists_marked_prompts_only_newest_first(
         )
         assert lines[-2] == f"{sid(1)[:8]}:0  2026-11-02 09:00  Always use pnpm, not npm."
         assert "  prompt  " not in "\n".join(lines)
-        assert lines[-1] == "All 5 matches, newest first."
+        assert lines[-1] == "All 5 marked prompts, newest first."
         oldest = store.search(reader, "", scope=here, instructions=True, sort="oldest")
         assert [h.seq for h in oldest.hits] == [0, 7, 8, 9, 10]
         # Every project, and the filters of search.
@@ -927,15 +927,19 @@ def test_search_instructions_lists_topic_matches_first_and_hides_none(
     here = Scope(project=APP)
     with store.open_reader(cocomem_home) as reader:
         topical = store.search(reader, "linter commit", scope=here, instructions=True)
-        # Both words, then one, then the rest; each group newest first.
+        # The best match to the topic first (both words, then one), then the rest newest first.
         assert [h.seq for h in topical.hits] == [9, 7, 10, 8, 0]
         assert topical.n_topical == 2 and topical.topic == "linter commit"
         lines = render.render_search(topical).splitlines()
         assert (
-            '5 prompts; the 2 with a word of "linter commit" first, most such words first, '
-            "then the other 3; each newest first." in lines[0]
+            "5 prompts; the 2 with a topic word first, the best matches first, "
+            "then the other 3, newest first." in lines[0]
         )
-        assert lines[-1] == "All 5 matches, topic words first, then newest first."
+        assert lines[-1] == (
+            "All 5 marked prompts, best topic matches first, then the rest newest first."
+        )
+        oldest = store.search(reader, "linter commit", scope=here, instructions=True, sort="oldest")
+        assert [h.seq for h in oldest.hits] == [9, 7, 0, 8, 10]
         # A topic that no instruction has words for orders nothing and hides nothing.
         unrelated = store.search(reader, "rendering speed", scope=here, instructions=True)
         assert [h.seq for h in unrelated.hits] == [10, 9, 8, 7, 0]
@@ -963,6 +967,33 @@ def test_search_instructions_lists_topic_matches_first_and_hides_none(
         assert len(prompts.hits) == 5
 
 
+def test_search_instructions_ranks_a_rare_topic_word_above_common_ones(
+    cocomem_home: Paths, conn: sqlite3.Connection
+) -> None:
+    # "set", "up" and "the" are in most events; "retries" is in one. The prompt with the rare
+    # word is the oldest, and has one topic word where two others have three. Those two have
+    # as many words, and tie.
+    events = [
+        Ev("prompt", "Always cap retries at three."),
+        Ev("prompt", "I prefer tabs to spaces."),
+        Ev("prompt", "Always set up the handler with a timeout."),
+        Ev("prompt", "Never set up the queue without a limit."),
+        *(Ev("answer", f"I set up the step {n}.") for n in range(30)),
+        Ev("prompt", "Set up the CI job."),
+    ]
+    add_session(conn, sid(1), events, started_at="2026-11-02T09:00:00Z")
+    with store.open_reader(cocomem_home) as reader:
+        ranked = store.search(reader, "set up the retries", scope=Scope(), instructions=True)
+        # The rare word first; then the common words, newest first among equals; then the
+        # marked prompt with no topic word, which is still listed. The prompt with no marker
+        # is not.
+        assert [h.seq for h in ranked.hits] == [0, 3, 2, 1]
+        assert ranked.n_topical == 3 and ranked.total == 4
+        # Without topic words, newest first.
+        newest = store.search(reader, "", scope=Scope(), instructions=True)
+        assert [h.seq for h in newest.hits] == [3, 2, 1, 0]
+
+
 def test_search_instructions_pages_within_the_budget(
     cocomem_home: Paths, conn: sqlite3.Connection
 ) -> None:
@@ -974,12 +1005,21 @@ def test_search_instructions_pages_within_the_budget(
         events.append(Ev("answer", f"I will always check {topic} number {n}."))
     add_session(conn, sid(1), events, started_at="2026-11-01T00:00:00Z")
     with store.open_reader(cocomem_home) as reader:
+        orders: dict[str, list[int]] = {}
         for query in ("", "pnpm lockfile"):
             pages = follow_search(reader, query, here=APP, scope=Scope(), instructions=True)
             assert len(pages) > 1
             texts = [render.render_search(page) for page in pages]
-            assert all(len(text) <= store.LIST_MAX_CHARS for text in texts)
-            seqs = [h.seq for page in pages for h in page.hits]
+            # A short page by default, first and last line included: about 20 prompts.
+            assert all(len(text) <= store.INSTRUCTIONS_MAX_CHARS for text in texts)
+            assert len(texts[0]) > store.INSTRUCTIONS_MAX_CHARS * 0.8
+            assert 15 <= len(pages[0].hits) <= 25
+            # The last line gives the number of marked prompts in all.
+            assert f" of {pages[0].total:,}, " in texts[0].splitlines()[-1]
+            assert texts[0].splitlines()[-1].startswith("Marked prompts 1-")
+            assert texts[-1].splitlines()[-1].endswith("No more.")
+            # The next pages list every marked prompt once, in the order of the first.
+            seqs = orders[query] = [h.seq for page in pages for h in page.hits]
             newest = list(range(798, -1, -2))
             if query:
                 topical = [seq for seq in newest if (seq // 2) % 50 == 0]
@@ -999,7 +1039,23 @@ def test_search_instructions_pages_within_the_budget(
             assert len(line.split("  ", 2)[2]) <= store.INSTRUCTION_SNIPPET_CHARS
         small = store.search(reader, "", scope=Scope(), instructions=True, max_chars=1000)
         assert small.continuation is not None and "--max-chars 1000" in small.continuation
-        assert len(render.render_search(small)) <= 1000 + 200
+        assert len(render.render_search(small)) <= 1000
+        # --max-chars allows a longer page, and the next pages keep it.
+        long = follow_search(
+            reader,
+            "pnpm lockfile",
+            here=APP,
+            scope=Scope(),
+            instructions=True,
+            max_chars=store.LIST_MAX_CHARS,
+        )
+        assert len(long) > 1 and len(long[0].hits) > 100
+        assert [h.seq for page in long for h in page.hits] == orders["pnpm lockfile"]
+        assert all(len(render.render_search(page)) <= store.LIST_MAX_CHARS for page in long)
+        assert all(
+            f"--max-chars {store.LIST_MAX_CHARS} " in (page.continuation or "")
+            for page in long[:-1]
+        )
         # Oldest first, the order and the budget carry over to every next page.
         oldest = follow_search(
             reader, "", here=APP, scope=Scope(), instructions=True, sort="oldest", max_chars=8000

@@ -16,7 +16,7 @@ from mcp.client.stdio import stdio_client
 from mcp.server.mcpserver.exceptions import ToolError
 
 import builders
-from cocomem import mcp_server, schema
+from cocomem import mcp_server, schema, store
 from cocomem.daemon import client
 from cocomem.paths import Paths
 from cocomem.settings import Settings, save_settings
@@ -147,7 +147,7 @@ def test_search_tool_lists_the_users_standing_instructions(indexed: sqlite3.Conn
     everywhere = {"all_projects": True}
     lines = _call("search", {**everywhere, "instructions": True}).splitlines()
     assert lines[0].startswith("What the user typed with a marker of a standing instruction")
-    assert len(lines) == 4 and lines[-1] == "All 2 matches, newest first."
+    assert len(lines) == 4 and lines[-1] == "All 2 marked prompts, newest first."
     assert lines[1].endswith("  I prefer squash merges.")
     assert lines[2].endswith("  Never push to main.")
     topical = _call("search", {**everywhere, "query": "push", "instructions": True})
@@ -304,6 +304,8 @@ def test_query_tool_describes_the_schema_and_notes_a_scan_of_text(
     assert "kinds 'prompt', sort 'newest'" in searching
     assert "search with instructions true and the topic words as query" in told
     assert "instructions true lists the user's standing instructions" in searching
+    assert f"(max_chars {store.INSTRUCTIONS_MAX_CHARS} by default)" in searching
+    assert "the prompts that match them best come first" in searching
 
     # The result comes first, and the note after it.
     scan = "SELECT e.seq FROM events e WHERE e.text LIKE '%alpha%' ORDER BY e.seq"

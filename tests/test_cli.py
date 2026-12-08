@@ -347,28 +347,36 @@ def test_a_cut_list_ends_with_the_command_for_the_next_page(indexed: Paths) -> N
     )
     assert run_in_bash(command) == printed(command)
 
-    # The user's standing instructions: in pages of --max-chars, each command run by a shell.
+    # The user's standing instructions: in short pages, each command run by a shell.
     conn = sqlite3.connect(indexed.store_db, isolation_level=None)
     add_session(
         conn,
         "d00dfeed-dddd-4222-8333-444444444444",
         [
             Ev("prompt" if n % 2 == 0 else "answer", f"always check the gauge {n} first")
-            for n in range(20)
+            for n in range(160)
         ],
         started_at="2026-11-26T10:00:00Z",
     )
     conn.close()
-    command = "cocomem search gauge --all --instructions --max-chars 600"
+    command = "cocomem search gauge --all --instructions"
     marked, last_lines = follow(command, HIT_LINE)
     # Only the prompts, newest first, each once, across the pages.
-    assert [int(line.split()[0].split(":")[1]) for line in marked] == list(range(18, -1, -2))
+    assert [int(line.split()[0].split(":")[1]) for line in marked] == list(range(158, -1, -2))
     first_page = [line for line in printed(command) if HIT_LINE.match(line)]
     next_page = f"{command} --offset {len(first_page)}"
-    assert last_lines[0].endswith(f"Next page: {next_page}")
-    assert last_lines[-1].endswith("No more.")
+    assert len(last_lines) > 1 and last_lines[0] == (
+        f"Marked prompts 1-{len(first_page)} of 80, best topic matches first, "
+        f"then the rest newest first. Next page: {next_page}"
+    )
+    assert last_lines[-1].endswith(
+        "of 80, best topic matches first, then the rest newest first. No more."
+    )
     # The command works as printed, in a shell.
     assert run_in_bash(next_page) == printed(next_page)
+    # A longer page when asked for.
+    longer = printed(f"{command} --max-chars 24000")
+    assert [line for line in longer if HIT_LINE.match(line)] == marked
     assert runner.invoke(app, ["search", "--all"]).exit_code == 2
 
     # The turns of a session: the list stops at --max-chars, and goes on with --turns-from.

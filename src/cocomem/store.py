@@ -80,6 +80,10 @@ INSTRUCTION_MARKERS = (
 # sentence around its marker to tell what it asks for.
 INSTRUCTION_SNIPPET_TOKENS = 20
 INSTRUCTION_SNIPPET_CHARS = 140
+# A page of search --instructions, its first and last lines included: about 20 prompts. An
+# agent lists the instructions before most requests, and the one a request needs is mostly
+# among the prompts that match its topic best, which come first; the rest is one command away.
+INSTRUCTIONS_MAX_CHARS = 4_000
 # What the next command of a cut search prints: the rest of the hits, the list of every
 # match, or the next page of that list.
 NEXT_REST = "rest"
@@ -549,7 +553,7 @@ class SearchResult:
     # search --instructions: the user's prompts with a marker of a standing instruction.
     instructions: bool = False
     topic: str = ""  # its topic words, which order the list; "" for none
-    n_topical: int = 0  # matches with a topic word: they are listed first
+    n_topical: int = 0  # matches with a topic word: they are listed first, best match first
 
 
 _QUERY_PART = re.compile(r'"([^"]*)"(\*?)|(\S+)')
@@ -657,6 +661,25 @@ _SORT_ORDERS = {
     "e.block DESC",
     SORT_OLDEST: "e.ts IS NULL, e.ts, e.source, e.session_id, e.seq, e.block",
 }
+# The matches with a topic first, by the bm25 score of the topic (an FTS5 expression, its
+# words joined with OR, so that no one word is needed), then the matches without it, each
+# in time order. The topic is scored once over the whole index and kept (MATERIALIZED): a
+# bm25() looked up for one row at a time would count every row of each topic word again.
+_TOPICAL_SQL = f"""
+WITH topical(rid, score) AS MATERIALIZED (
+    SELECT rowid, bm25({schema.FTS_TABLE}) FROM {schema.FTS_TABLE}
+    WHERE {schema.FTS_TABLE} MATCH ?
+)
+SELECT e.rowid AS rid, e.source, e.session_id, e.seq, e.block, e.turn, e.kind, e.tool, e.ts,
+       s.project_name, s.title
+FROM {schema.FTS_TABLE}
+JOIN events e ON e.rowid = {schema.FTS_TABLE}.rowid
+JOIN sessions s ON s.source = e.source AND s.session_id = e.session_id
+LEFT JOIN topical t ON t.rid = e.rowid
+WHERE {schema.FTS_TABLE} MATCH ?{{filters}}
+ORDER BY t.score IS NULL, t.score, {{order}}
+LIMIT ? OFFSET ?
+"""
 
 _DAY_SQL = "substr(e.ts, 1, 10)"
 # What a count is grouped by: the GROUP BY expressions, the columns selected with the count
@@ -702,8 +725,8 @@ def search_command(
     there too. A session names its project, so it needs none either. With ``listing``, the
     command is ``--list``, which is oldest first unless ``sort`` is newest, has no ``-n``,
     and has ``max_chars``. With ``instructions``, it is ``--instructions``, which lists
-    prompts only, newest first unless ``sort`` is oldest; the query, its topic words, may
-    be empty.
+    prompts only, newest first unless ``sort`` is oldest, and has ``max_chars`` (of which
+    the default is INSTRUCTIONS_MAX_CHARS); the query, its topic words, may be empty.
     """
     parts: list[str] = []
     if session is not None:
@@ -730,7 +753,7 @@ def search_command(
         parts.append("--instructions")
         if sort == SORT_OLDEST:
             parts += ["--sort", sort]
-        if max_chars != LIST_MAX_CHARS:
+        if max_chars != INSTRUCTIONS_MAX_CHARS:
             parts += ["--max-chars", str(max_chars)]
     elif listing:
         parts.append("--list")
@@ -789,10 +812,12 @@ def search(
     with that sort), with short snippets, as many as one line each fit in ``max_chars``.
 
     With ``instructions``, the hits are the user's prompts that have a marker of a standing
-    instruction or preference (INSTRUCTION_MARKERS), listed as with ``listing``, newest
-    first (or oldest first). ``query`` is then optional topic words: the prompts that have
-    any of them come first, those with the most of them first. They order the list and
-    never shorten it, so a topic worded otherwise than the instruction hides nothing.
+    instruction or preference (INSTRUCTION_MARKERS), listed as with ``listing`` in pages of
+    INSTRUCTIONS_MAX_CHARS by default, newest first (or oldest first). ``query`` is then
+    optional topic words: the prompts that have any of them come first, by bm25 relevance
+    to the words, so that a rare word counts for more than a common one. They order the
+    list and never shorten it, so a topic worded otherwise than the instruction hides
+    nothing.
 
     When hits are left out, ``continuation`` is the command that prints them: by default
     the rest in one page when that page is small, and otherwise the list of every match.
@@ -802,7 +827,7 @@ def search(
     if count_by is not None and count_by not in COUNT_BY:
         raise BadArgument(f"Cannot count by {count_by}. Count by: {', '.join(COUNT_BY)}.")
     counting = count or count_by is not None
-    topic_terms: list[str] = []
+    topic = ""  # the topic words of --instructions, as one FTS5 expression
     if instructions:
         if counting:
             raise BadArgument("--instructions lists the user's instructions; give no --count.")
@@ -813,7 +838,7 @@ def search(
                 "--instructions lists only what the user typed (kind prompt); give no --kind."
             )
         kinds = [model.KIND_PROMPT]
-        topic_terms = query_terms(query)
+        topic = " OR ".join(query_terms(query))
         listing = True
         if sort == SORT_RANK:
             sort = SORT_NEWEST  # the latest instruction wins: it comes first
@@ -830,7 +855,10 @@ def search(
             sort = SORT_OLDEST  # a list is in time order
     elif max_chars is not None:
         raise BadArgument("--max-chars sets the size of a --list; give --list too.")
-    list_chars = LIST_MAX_CHARS if max_chars is None else max_chars
+    if max_chars is not None:
+        list_chars = max_chars
+    else:
+        list_chars = INSTRUCTIONS_MAX_CHARS if instructions else LIST_MAX_CHARS
     if limit is None:
         limit = DEFAULT_COUNT_GROUPS if counting else DEFAULT_SEARCH_HITS
     _checked_number("The offset", offset)
@@ -863,7 +891,7 @@ def search(
         count_by=count_by,
         listing=listing,
         instructions=instructions,
-        topic=" ".join(query.split()) if topic_terms else "",
+        topic=" ".join(query.split()) if topic else "",
     )
     if scope.project is not None and scope.project_given:
         _check_project(reader, scope.project)
@@ -904,6 +932,26 @@ def search(
     scoped = _Where(list(filters.clauses), list(filters.params))
     _add_project(scoped, scope.project)
 
+    def command(**options: Any) -> str:
+        return search_command(
+            query,
+            scope=scope,
+            session=session,
+            from_seq=from_seq,
+            to_seq=to_seq,
+            kinds=wanted_kinds,
+            since=since,
+            until=until,
+            file=file,
+            tool=tool,
+            fts_syntax=fts_syntax,
+            instructions=instructions,
+            **options,
+        )
+
+    def next_page(at: int) -> str:
+        return command(sort=sort, listing=True, max_chars=list_chars, offset=at)
+
     rows: list[sqlite3.Row] = []
     snippets: dict[int, str] = {}
     try:
@@ -939,16 +987,23 @@ def search(
             result.total_in_window = min(result.total, SEARCH_WINDOW)
             found = bool(result.total)
             if found and instructions:
-                result.n_topical = _count_topical(reader, match, scoped, topic_terms)
+                if topic:
+                    result.n_topical = _count_all(reader, f"({match}) AND ({topic})", scoped)
+                # The first line says what is listed, and the last one gives the next page:
+                # both take part of the budget, so that a page stays within it.
+                frame = (
+                    _INSTRUCTIONS_HEAD_CHARS
+                    + _INSTRUCTIONS_END_CHARS
+                    + len(next_page(result.total))
+                )
                 rows, snippets = _listed(
                     reader,
                     match,
                     scoped,
                     sort,
                     offset,
-                    # The first line says what is listed, and takes part of the budget.
-                    max(1, list_chars - _INSTRUCTIONS_HEAD_CHARS),
-                    topic_terms=topic_terms,
+                    max(1, list_chars - frame),
+                    topic=topic,
                     tokens=INSTRUCTION_SNIPPET_TOKENS,
                     chars=INSTRUCTION_SNIPPET_CHARS,
                     show_kind=False,
@@ -994,23 +1049,6 @@ def search(
     if not result.hits or n_matches <= shown_to:
         return result
 
-    def command(**options: Any) -> str:
-        return search_command(
-            query,
-            scope=scope,
-            session=session,
-            from_seq=from_seq,
-            to_seq=to_seq,
-            kinds=wanted_kinds,
-            since=since,
-            until=until,
-            file=file,
-            tool=tool,
-            fts_syntax=fts_syntax,
-            instructions=instructions,
-            **options,
-        )
-
     rest = n_matches - shown_to
     page_chars = sum(_hit_chars(hit) for hit in result.hits)
     # By rank, a full window means that more events match than it holds, and the rest of
@@ -1018,9 +1056,7 @@ def search(
     past_window = sort == SORT_RANK and n_matches >= SEARCH_WINDOW
     if listing:
         result.continuation_kind = NEXT_PAGE
-        result.continuation = command(
-            sort=sort, listing=True, max_chars=list_chars, offset=shown_to
-        )
+        result.continuation = next_page(shown_to)
     elif not past_window and rest * page_chars <= REST_MAX_CHARS * len(result.hits):
         # The rest is about as long per hit as this page; it fits in one page. By rank,
         # rest never reaches past the window.
@@ -1047,25 +1083,13 @@ def _hit_chars(hit: SearchHit) -> int:
     )
 
 
-# About the most that the first line of search --instructions takes.
+# About the most that the first line of search --instructions takes, and its last line
+# without the command for the next page.
 _INSTRUCTIONS_HEAD_CHARS = 400
+_INSTRUCTIONS_END_CHARS = 120
 # The time, the spaces between the fields, the parentheses of a tool, and the line end.
 _LISTED_OVERHEAD = 16 + 3 * 2 + 2 + 1
 _LIST_BATCH = 100
-
-
-def _topic_score(terms: Sequence[str]) -> str:
-    """An SQL expression: how many of the FTS5 ``terms`` the event ``e`` has. One ? each."""
-    fts = schema.FTS_TABLE
-    return " + ".join(f"(e.rowid IN (SELECT rowid FROM {fts} WHERE {fts} MATCH ?))" for _ in terms)
-
-
-def _count_topical(reader: Reader, match: str, filters: _Where, terms: Sequence[str]) -> int:
-    """How many matching events have one of the FTS5 ``terms`` at least."""
-    if not terms:
-        return 0
-    sql = f"SELECT count(*) {_MATCH_FROM}{filters.sql()} AND ({_topic_score(terms)}) > 0"
-    return int(reader.conn.execute(sql, [match, *filters.params, *terms]).fetchone()[0])
 
 
 def _listed(
@@ -1076,7 +1100,7 @@ def _listed(
     offset: int,
     max_chars: int,
     *,
-    topic_terms: Sequence[str] = (),
+    topic: str = "",
     tokens: int = LIST_SNIPPET_TOKENS,
     chars: int = LIST_SNIPPET_CHARS,
     show_kind: bool = True,
@@ -1084,18 +1108,18 @@ def _listed(
     """The matches from ``offset`` on, in time order, with their short snippets.
 
     As many as fit in ``max_chars`` when each is listed on one line: its address, time,
-    kind (unless not ``show_kind``) and snippet. The first is always listed. With
-    ``topic_terms``, the matches with the most of them come first, each group in time order.
+    kind (unless not ``show_kind``) and snippet. The first is always listed. With a
+    ``topic`` (an FTS5 expression), the matches that have it come first, best bm25 score
+    for it first, then the others in time order.
     """
     rows: list[sqlite3.Row] = []
     snippets: dict[int, str] = {}
     used = 0
-    order = _SORT_ORDERS[sort]
-    if topic_terms:
-        order = f"({_topic_score(topic_terms)}) DESC, {order}"
+    sql = _TOPICAL_SQL if topic else _SORTED_SQL
     cursor = reader.conn.execute(
-        _SORTED_SQL.format(filters=filters.sql(), order=order),
-        [match, *filters.params, *topic_terms, -1, offset],  # LIMIT -1: no limit
+        sql.format(filters=filters.sql(), order=_SORT_ORDERS[sort]),
+        # LIMIT -1: no limit
+        [*([topic] if topic else []), match, *filters.params, -1, offset],
     )
     try:
         while batch := cursor.fetchmany(_LIST_BATCH):
