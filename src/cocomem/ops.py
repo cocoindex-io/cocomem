@@ -29,6 +29,9 @@ class Outcome:
     text: str = ""
     code: int = EXIT_OK
     notes: list[str] = field(default_factory=list)  # for stderr; not part of the result
+    # Advice about the result, shown after it: on stderr in the CLI, appended to the text
+    # by the MCP server.
+    advice: list[str] = field(default_factory=list)
 
 
 def check_setup(paths: Paths) -> Outcome | None:
@@ -154,10 +157,15 @@ def search(
     since: str | None = None,
     until: str | None = None,
     session: str | None = None,
+    from_seq: int | None = None,
+    to_seq: int | None = None,
     file: str | None = None,
     tool: str | None = None,
-    limit: int = 10,
+    limit: int | None = None,
     offset: int = 0,
+    sort: str = store.SORT_RANK,
+    count: bool = False,
+    count_by: str | None = None,
     fts_syntax: bool = False,
     as_json: bool = False,
     cwd: str | None = None,
@@ -173,10 +181,15 @@ def search(
             since=since,
             until=until,
             session=session,
+            from_seq=from_seq,
+            to_seq=to_seq,
             file=file,
             tool=tool,
             limit=limit,
             offset=offset,
+            sort=sort,
+            count=count,
+            count_by=count_by,
             fts_syntax=fts_syntax,
         )
         return render.render_search(result, as_json=as_json)
@@ -228,6 +241,7 @@ def sessions(
     branch: str | None = None,
     file: str | None = None,
     agent: str | None = None,
+    started_by: str | None = None,
     include_subagents: bool = False,
     limit: int = 20,
     as_json: bool = False,
@@ -243,6 +257,7 @@ def sessions(
             branch=branch,
             file=file,
             agent=agent,
+            started_by=started_by,
             include_subagents=include_subagents,
             limit=limit,
         )
@@ -254,10 +269,18 @@ def sessions(
 def query(
     sql: str, *, limit: int = 200, as_json: bool = False, paths: Paths | None = None
 ) -> Outcome:
-    def body(_p: Paths, reader: store.Reader) -> str:
-        return render.render_query(store.run_query(reader, sql, limit=limit), as_json=as_json)
+    advice: list[str] = []
 
-    return _run(paths, body)
+    def body(_p: Paths, reader: store.Reader) -> str:
+        result = store.run_query(reader, sql, limit=limit)
+        # JSON output carries the notes itself.
+        if not as_json:
+            advice.extend(result.notes)
+        return render.render_query(result, as_json=as_json)
+
+    outcome = _run(paths, body)
+    outcome.advice = advice
+    return outcome
 
 
 def describe() -> Outcome:

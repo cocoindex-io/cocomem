@@ -42,6 +42,8 @@ cocomem describe                         # tables, columns, example queries
 cocomem search '"exit code 137"'                 # a phrase
 cocomem search mount_each --kind prompt,answer   # only what people and agents said
 cocomem search retry --file src/client.py        # only turns that touched this file
+cocomem search retention --kind prompt --sort newest   # what you said last about it
+cocomem search '"exit code 137"' --count --by session   # exact counts, no hits
 cocomem sessions --file src/client.py            # which sessions changed this file
 cocomem read 3f9a1c2b --turn 4                   # the conversation behind a change
 ```

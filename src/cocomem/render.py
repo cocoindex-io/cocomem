@@ -21,10 +21,12 @@ from typing import Any
 from cocomem.store import (
     BRIEF_NOTICE,
     SEARCH_WINDOW,
+    SORT_RANK,
     BriefResult,
     QueryResult,
     ReadEvent,
     ReadResult,
+    SearchGroup,
     SearchResult,
     SessionSummary,
     one_line,
@@ -92,8 +94,59 @@ def _count(n: int, singular: str, plural: str | None = None) -> str:
 # --- search ------------------------------------------------------------------------------
 
 
+def _other_projects(result: SearchResult) -> str:
+    n = result.other_projects_hits or 0
+    more = "+" if n >= SEARCH_WINDOW else ""
+    return f"Other projects have {n:,}{more}: search again with --all."
+
+
+def _group_line(result: SearchResult, group: SearchGroup) -> str:
+    # The count comes first: a key is text of a session, and must not start a line.
+    if result.count_by != "session":
+        key = _label(group.key, _ID_CHARS) if group.key else "(no time)"
+        return f"{group.count:,}  {key}"
+    parts = [
+        f"{group.count:,}",
+        _address(group.short_id or group.key or ""),
+        f"latest {format_time(group.latest_ts)}",
+        _label(group.project_name, _PROJECT_CHARS),
+    ]
+    if group.title:
+        parts.append(_quoted(group.title))
+    return "  ".join(parts)
+
+
+def _render_count(result: SearchResult) -> str:
+    total = result.total or 0
+    if not total:
+        if result.other_projects_hits:
+            return f"No events match in this project. {_other_projects(result)}"
+        return "No events match."
+    matched = f"{total:,} event matches" if total == 1 else f"{total:,} events match"
+    if result.groups is None or result.count_by is None:
+        return matched + "."
+    n_groups = result.n_groups or 0
+    lines = [f"{matched}, in {_count(n_groups, result.count_by)}."]
+    lines.extend(_group_line(result, group) for group in result.groups)
+    if n_groups > len(result.groups):
+        which = "newest" if result.count_by == "day" else "largest"
+        lines.append(
+            f"These are the {len(result.groups):,} {which} of "
+            f"{_count(n_groups, result.count_by)}. Raise -n to see more."
+        )
+    return "\n".join(lines)
+
+
 def render_search(result: SearchResult, as_json: bool = False) -> str:
     if as_json:
+        if result.counted:
+            counted: dict[str, Any] = {"count": result.total or 0}
+            if result.groups is not None:
+                counted["count_by"] = result.count_by
+                counted["n_groups"] = result.n_groups
+                counted["groups"] = [dataclasses.asdict(group) for group in result.groups]
+            counted["other_projects_hits"] = result.other_projects_hits
+            return _json(counted)
         return _json(
             {
                 "hits": [
@@ -101,24 +154,25 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
                 ],
                 "widened": result.widened,
                 "other_projects_hits": result.other_projects_hits,
+                "sort": result.sort,
+                "total": result.total,
                 "total_in_window": result.total_in_window,
                 "offset": result.offset,
             }
         )
+    if result.counted:
+        return _render_count(result)
+    # Sorted by time, the number of matches is exact. Ranked, it is counted up to the window.
+    ranked = result.sort == SORT_RANK
+    n_matches = result.total_in_window if result.total is None else result.total
     lines: list[str] = []
     if not result.hits:
-        if result.total_in_window:
+        if n_matches:
             lines.append(
-                f"No more hits: the query has {result.total_in_window:,}, "
-                f"and --offset is {result.offset:,}."
+                f"No more hits: the query has {n_matches:,}, and --offset is {result.offset:,}."
             )
         elif result.other_projects_hits:
-            n = result.other_projects_hits
-            more = "+" if n >= SEARCH_WINDOW else ""
-            lines.append(
-                f"No hits in this project. Other projects have {n:,}{more}: "
-                "search again with --all."
-            )
+            lines.append(f"No hits in this project. {_other_projects(result)}")
         else:
             lines.append("No hits.")
         return "\n".join(lines)
@@ -136,12 +190,11 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
         lines.append("  ".join(head))
         lines.append(f"    {_label(hit.snippet, len(hit.snippet))}")
     shown_to = result.offset + len(result.hits)
-    if result.total_in_window > shown_to:
-        total = f"{result.total_in_window:,}" + (
-            "+" if result.total_in_window >= SEARCH_WINDOW else ""
-        )
+    if n_matches > shown_to:
+        total = f"{n_matches:,}" + ("+" if ranked and n_matches >= SEARCH_WINDOW else "")
+        order = "" if ranked else f", {result.sort} first"
         lines.append(
-            f"Hits {result.offset + 1}-{shown_to} of {total}. Next page: --offset {shown_to}"
+            f"Hits {result.offset + 1}-{shown_to} of {total}{order}. Next page: --offset {shown_to}"
         )
     return "\n".join(lines)
 
@@ -149,13 +202,16 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
 # --- read --------------------------------------------------------------------------------
 
 
-def _event_lines(result: ReadResult, event: ReadEvent) -> list[str]:
+def _event_lines(result: ReadResult, event: ReadEvent, shown_seqs: set[int]) -> list[str]:
     short_id = result.session.short_id
     head = [_address(short_id, event.seq), _kind(event.kind, event.tool), format_time(event.ts)]
     if event.turn is not None:
         head.append(f"turn {event.turn}")
     if event.is_error:
         head.append("error")
+    if event.call_seq is not None and event.call_seq not in shown_seqs:
+        # The call is not in this output: say where it is.
+        head.append(f"call {_address(short_id, event.call_seq)}")
     lines = ["  ".join(head)]
     lines.extend(f"  {line}" for line in event.text.splitlines())
     if event.omitted_chars:
@@ -237,9 +293,10 @@ def render_read(result: ReadResult, as_json: bool = False) -> str:
     else:
         if not result.events:
             lines.append(f"No events in {span}.")
+        shown_seqs = {event.seq for event in result.events}
         for event in result.events:
             lines.append("")
-            lines.extend(_event_lines(result, event))
+            lines.extend(_event_lines(result, event, shown_seqs))
     if result.continuation:
         lines.append("")
         lines.append(f"More in this range. Continue with: {result.continuation}")
@@ -302,6 +359,7 @@ def render_query(result: QueryResult, as_json: bool = False) -> str:
                 "columns": result.columns,
                 "rows": [[_json_cell(v) for v in row] for row in result.rows],
                 "truncated": result.truncated,
+                "notes": result.notes,
             }
         )
     if not result.columns:

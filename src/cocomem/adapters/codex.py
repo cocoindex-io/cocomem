@@ -17,8 +17,15 @@ from typing import Any
 
 import zstandard
 
-from cocomem.adapters.base import DecodeError, iter_records, parse_json
+from cocomem.adapters.base import (
+    DecodeError,
+    iter_records,
+    parse_json,
+    split_harness_prefix,
+    typed_text_kind,
+)
 from cocomem.model import (
+    KIND_AGENT_MESSAGE,
     KIND_ANSWER,
     KIND_COMMAND,
     KIND_FILE_CHANGE,
@@ -29,8 +36,11 @@ from cocomem.model import (
     KIND_THINKING,
     KIND_TOOL_CALL,
     KIND_TOOL_RESULT,
+    OP_DELETE,
     OP_EDIT,
     OP_WRITE,
+    STARTED_BY_AGENT,
+    STARTED_BY_USER,
     RawBlock,
     RawRecord,
     RawSession,
@@ -48,7 +58,6 @@ _KNOWN_UNUSED_TYPES = frozenset(
 )
 _KNOWN_UNUSED_RESPONSE_ITEMS = frozenset(
     {
-        "agent_message",
         "additional_tools",
         "configuration_update",
         "tool_search_call",
@@ -58,6 +67,22 @@ _KNOWN_UNUSED_RESPONSE_ITEMS = frozenset(
 _KNOWN_UNUSED_EVENTS = frozenset(
     {"task_started", "task_complete", "turn_aborted", "token_count", "thread_settings_applied"}
 )
+
+# Blocks the harness writes at the start of a user-role text.
+_WRAPPER_TAGS = frozenset(
+    {
+        "environment_context",
+        "recommended_plugins",
+        "skill",
+        "guardian_tool_descriptions",
+        "turn_aborted",
+        "subagent_notification",
+        "user_instructions",
+    }
+)
+# Values of `thread_source` for a thread that another agent started.
+_AGENT_THREAD_SOURCES = ("subagent", "guardian_review")
+_FILE_CHANGE_OPS = {"add": OP_WRITE, "update": OP_EDIT, "delete": OP_DELETE}
 
 
 class CodexAdapter:
@@ -123,8 +148,9 @@ class CodexAdapter:
                 if raw.cwd is None:
                     raw.cwd = _str(payload.get("cwd"))
             elif record_type == "response_item":
-                is_subagent = raw.parent_session_id is not None
-                blocks, known = _response_item_blocks(payload, is_subagent)
+                # In a thread that another agent started, the user role holds its brief.
+                typed_kind = KIND_TASK if raw.started_by == STARTED_BY_AGENT else KIND_PROMPT
+                blocks, known = _response_item_blocks(payload, typed_kind)
             elif record_type == "event_msg":
                 blocks, known = _event_blocks(payload)
             elif record_type == "compacted":
@@ -150,6 +176,11 @@ def _read_session_meta(raw: RawSession, payload: dict[str, Any]) -> None:
     raw.cwd = _str(payload.get("cwd"))
     raw.parent_session_id = _str(payload.get("parent_thread_id"))
     raw.agent_name = _str(payload.get("agent_nickname"))
+    thread_source = payload.get("thread_source")
+    if thread_source == "user":
+        raw.started_by = STARTED_BY_USER
+    elif raw.parent_session_id is not None or thread_source in _AGENT_THREAD_SOURCES:
+        raw.started_by = STARTED_BY_AGENT
     git = payload.get("git")
     if isinstance(git, dict):
         raw.branch = _str(git.get("branch"))
@@ -170,9 +201,38 @@ def _texts(content: object) -> list[str]:
     return texts
 
 
-def _response_item_blocks(
-    payload: dict[str, Any], is_subagent: bool
-) -> tuple[list[RawBlock], bool]:
+def _user_text_blocks(text: str, typed_kind: str) -> list[RawBlock]:
+    """The blocks of one text in the user role: the harness wrappers at its start are one
+    ``injected`` block, and what follows them is what the sender typed."""
+    _wrappers, harness_text, rest = split_harness_prefix(text, _WRAPPER_TAGS)
+    blocks: list[RawBlock] = []
+    if harness_text:
+        blocks.append(RawBlock(kind=KIND_INJECTED, text=harness_text))
+    if rest:
+        blocks.append(RawBlock(kind=typed_text_kind(rest, typed_kind), text=rest))
+    return blocks
+
+
+def _agent_message_blocks(payload: dict[str, Any]) -> list[RawBlock]:
+    """A message another agent sent to this thread. Encrypted content is dropped."""
+    content = payload.get("content")
+    texts = [
+        item["text"]
+        for item in (content if isinstance(content, list) else [])
+        if isinstance(item, dict)
+        and item.get("type") == "input_text"
+        and isinstance(item.get("text"), str)
+        and item["text"].strip()
+    ]
+    if not texts:
+        return []
+    author = _str(payload.get("author")) or "unknown"
+    recipient = _str(payload.get("recipient")) or "unknown"
+    text = "\n".join([f"from {author} to {recipient}", *texts])
+    return [RawBlock(kind=KIND_AGENT_MESSAGE, text=text)]
+
+
+def _response_item_blocks(payload: dict[str, Any], typed_kind: str) -> tuple[list[RawBlock], bool]:
     """The blocks of a ``response_item`` record, and whether its payload type is known."""
     item_type = _str(payload.get("type"))
     if item_type == "message":
@@ -181,15 +241,10 @@ def _response_item_blocks(
         if role == "assistant":
             return [RawBlock(kind=KIND_ANSWER, text=text) for text in texts], True
         if role == "user":
-            # In a thread that another agent started, the user role holds that agent's brief.
-            typed = KIND_TASK if is_subagent else KIND_PROMPT
-            return [
-                RawBlock(
-                    kind=KIND_INJECTED if text.lstrip()[:1] in ("<", "[") else typed, text=text
-                )
-                for text in texts
-            ], True
+            return [b for text in texts for b in _user_text_blocks(text, typed_kind)], True
         return [], True  # `developer` and other roles are harness text
+    if item_type == "agent_message":
+        return _agent_message_blocks(payload), True
     if item_type == "reasoning":
         # Only the summary is visible; `encrypted_content` is dropped.
         return [RawBlock(kind=KIND_THINKING, text=t) for t in _texts(payload.get("summary"))], True
@@ -307,6 +362,11 @@ def _event_blocks(payload: dict[str, Any]) -> tuple[list[RawBlock], bool]:
             change_type = change.get("type") if isinstance(change, dict) else None
             label = change_type if isinstance(change_type, str) and change_type else "update"
             lines.append(f"{label} {path}")
-            touched.append((path, OP_WRITE if change_type == "add" else OP_EDIT))
-        return [RawBlock(kind=KIND_FILE_CHANGE, text="\n".join(lines), changes=touched)], True
+            op = _FILE_CHANGE_OPS.get(change_type) if isinstance(change_type, str) else None
+            touched.append((path, op or OP_EDIT))
+        status = item.get("status")
+        applied = status == "completed" if isinstance(status, str) else None
+        return [
+            RawBlock(kind=KIND_FILE_CHANGE, text="\n".join(lines), changes=touched, ok=applied)
+        ], True
     return [], True  # other item types are not used

@@ -14,8 +14,9 @@ import re
 from pathlib import Path, PurePath
 from typing import Any
 
-from cocomem.adapters.base import iter_records
+from cocomem.adapters.base import Wrapper, iter_records, split_harness_prefix, typed_text_kind
 from cocomem.model import (
+    KIND_AGENT_MESSAGE,
     KIND_ANSWER,
     KIND_INJECTED,
     KIND_LINK,
@@ -26,6 +27,9 @@ from cocomem.model import (
     KIND_TOOL_CALL,
     KIND_TOOL_RESULT,
     LINK_PR,
+    OP_EDIT,
+    STARTED_BY_AGENT,
+    STARTED_BY_USER,
     RawBlock,
     RawRecord,
     RawSession,
@@ -68,6 +72,30 @@ _KNOWN_UNUSED_TYPES = frozenset(
         "summary",
     }
 )
+
+# Blocks the harness writes at the start of a user-role text.
+_WRAPPER_TAGS = frozenset(
+    {
+        "bash-input",
+        "bash-stdout",
+        "bash-stderr",
+        "system-reminder",
+        "ide_opened_file",
+        "ide_selection",
+        "command-name",
+        "command-message",
+        "command-args",
+        "local-command-stdout",
+        "local-command-stderr",
+        "local-command-caveat",
+        "task-notification",
+        "side-sessions-event",
+        "ci-monitor-event",
+        "create-pr-command",
+    }
+)
+# The wrappers of a slash command the user typed.
+_COMMAND_TAGS = frozenset({"command-name", "command-message", "command-args"})
 
 # Tools whose input is a file path plus, for some, one main content field.
 _FILE_TOOL_CONTENT: dict[str, str | None] = {
@@ -135,6 +163,10 @@ class ClaudeCodeAdapter:
         parent = _subagent_parent(rel_path.parts)
         raw = RawSession(session_id=session_id, parent_session_id=parent)
         text_kind = KIND_PROMPT if parent is None else KIND_TASK
+        if parent is not None:
+            raw.started_by = STARTED_BY_AGENT
+        seen_prompt = False
+        seen_links: set[tuple[str, str] | None] = set()
         custom_title: str | None = None
         ai_title: str | None = None
 
@@ -151,6 +183,12 @@ class ClaudeCodeAdapter:
                 if isinstance(message, dict):
                     if record_type == "user":
                         blocks = _user_blocks(obj, message, text_kind)
+                        if not seen_prompt and any(b.kind == KIND_PROMPT for b in blocks):
+                            # The first prompt says who started the session, when the
+                            # record says who sent it.
+                            seen_prompt = True
+                            if _is_typed(obj):
+                                raw.started_by = STARTED_BY_USER
                     else:
                         if raw.model is None:
                             model = _str(message.get("model"))
@@ -164,8 +202,10 @@ class ClaudeCodeAdapter:
             elif record_type == "agent-name":
                 raw.agent_name = _str(obj.get("agentName")) or raw.agent_name
             elif record_type == "pr-link":
+                # The same link is written again and again; the first one is the event.
                 link = _pr_link_block(obj)
-                if link is not None:
+                if link is not None and link.link not in seen_links:
+                    seen_links.add(link.link)
                     blocks = [link]
             elif not _is_known_unused(record_type):
                 raw.n_unknown_records += 1
@@ -223,21 +263,85 @@ def _str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _user_text_kind(obj: dict[str, Any], text: str, text_kind: str) -> str:
-    """The kind of a text in the user role. The first rule that applies decides."""
+def _origin_kind(obj: dict[str, Any]) -> object:
     origin = obj.get("origin")
-    kind: str
+    return origin.get("kind") if isinstance(origin, dict) else None
+
+
+def _is_typed(obj: dict[str, Any]) -> bool:
+    """Whether a user record says that a person typed it."""
+    return _origin_kind(obj) == "human" or obj.get("promptSource") == "typed"
+
+
+def _record_text_kind(obj: dict[str, Any]) -> str | None:
+    """The kind the fields of a user record give all its texts, or None when they give none.
+
+    The first rule that applies decides.
+    """
+    origin_kind = _origin_kind(obj)
     if obj.get("isCompactSummary"):
-        kind = KIND_SUMMARY
-    elif obj.get("isMeta"):
-        kind = KIND_INJECTED
-    elif isinstance(origin, dict) and origin.get("kind") not in (None, "human"):
-        kind = KIND_INJECTED
-    elif text.lstrip()[:1] in ("<", "["):
-        kind = KIND_INJECTED
-    else:
-        kind = text_kind
-    return kind
+        return KIND_SUMMARY
+    if origin_kind == "peer":
+        return KIND_AGENT_MESSAGE
+    if obj.get("isMeta") or origin_kind not in (None, "human"):
+        return KIND_INJECTED
+    if obj.get("promptSource") == "system":
+        return KIND_INJECTED
+    return None
+
+
+def _slash_command(wrappers: list[Wrapper]) -> str | None:
+    """The slash command the wrappers record, as the user typed it: ``/name args``."""
+    name = _wrapper_content(wrappers, "command-name")
+    if not name:
+        return None
+    args = _wrapper_content(wrappers, "command-args")
+    return f"{name} {args}" if args else name
+
+
+def _wrapper_content(wrappers: list[Wrapper], tag: str) -> str | None:
+    return next((w.content.strip() for w in wrappers if w.tag == tag), None)
+
+
+def _user_text_blocks(obj: dict[str, Any], text: str, text_kind: str) -> list[RawBlock]:
+    """The blocks of one text in the user role.
+
+    The fields of the record decide first. Otherwise the harness wrappers at the start of
+    the text are one ``injected`` block, and what follows them is what the user typed.
+    """
+    record_kind = _record_text_kind(obj)
+    if record_kind is not None:
+        return [RawBlock(kind=record_kind, text=text)]
+    wrappers, harness_text, rest = split_harness_prefix(text, _WRAPPER_TAGS)
+    blocks: list[RawBlock] = []
+    command = None if rest else _slash_command(wrappers)
+    if command is not None:
+        # The user typed the command; its wrappers are the form the harness stores it in.
+        harness_text = "\n".join(w.raw for w in wrappers if w.tag not in _COMMAND_TAGS)
+    if harness_text:
+        blocks.append(RawBlock(kind=KIND_INJECTED, text=harness_text))
+    if command is not None:
+        blocks.append(RawBlock(kind=text_kind, text=command))
+    elif rest:
+        blocks.append(RawBlock(kind=typed_text_kind(rest, text_kind), text=rest))
+    return blocks
+
+
+def _shell_changes(obj: dict[str, Any]) -> list[tuple[str, str]] | None:
+    """The files a shell command changed, when the record of its result lists them."""
+    result = obj.get("toolUseResult")
+    diff = result.get("bashEditDiff") if isinstance(result, dict) else None
+    if not isinstance(diff, dict):
+        return None
+    paths: list[object] = []
+    files = diff.get("files")
+    if isinstance(files, list):
+        paths += [item.get("filePath") for item in files if isinstance(item, dict)]
+    changed = diff.get("changedFiles")
+    if isinstance(changed, list):
+        paths += changed
+    unique = dict.fromkeys(path for path in paths if isinstance(path, str) and path)
+    return [(path, OP_EDIT) for path in unique] or None
 
 
 def _user_blocks(obj: dict[str, Any], message: dict[str, Any], text_kind: str) -> list[RawBlock]:
@@ -246,6 +350,7 @@ def _user_blocks(obj: dict[str, Any], message: dict[str, Any], text_kind: str) -
         content = [{"type": "text", "text": content}]
     if not isinstance(content, list):
         return []
+    shell_changes = _shell_changes(obj)
     blocks: list[RawBlock] = []
     for item in content:
         if not isinstance(item, dict):
@@ -254,7 +359,7 @@ def _user_blocks(obj: dict[str, Any], message: dict[str, Any], text_kind: str) -
         if item_type == "text":
             text = item.get("text")
             if isinstance(text, str) and text.strip():
-                blocks.append(RawBlock(kind=_user_text_kind(obj, text, text_kind), text=text))
+                blocks += _user_text_blocks(obj, text, text_kind)
         elif item_type == "tool_result":
             blocks.append(
                 RawBlock(
@@ -262,8 +367,11 @@ def _user_blocks(obj: dict[str, Any], message: dict[str, Any], text_kind: str) -
                     text=_result_text(item.get("content")),
                     tool_call_id=_str(item.get("tool_use_id")),
                     is_error=bool(item.get("is_error")),
+                    # The record describes one result, so the first result block is it.
+                    shell_changes=shell_changes,
                 )
             )
+            shell_changes = None
     return blocks
 
 

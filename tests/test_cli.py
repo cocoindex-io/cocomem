@@ -18,7 +18,8 @@ from cocomem import cli, discovery
 from cocomem.cli import app
 from cocomem.daemon import client, protocol, service
 from cocomem.paths import Paths
-from cocomem.settings import SettingsError, load_settings
+from cocomem.settings import Settings, SettingsError, load_settings, save_settings
+from store_builder import Cmd, Ev, add_session, create_store
 
 runner = CliRunner()
 
@@ -139,6 +140,159 @@ def test_read_works_when_the_daemon_cannot_start(
     monkeypatch.setenv("COCOMEM_NO_DAEMON", "1")
     quiet = cocomem("sessions", "--all")
     assert quiet.returncode == 0 and quiet.stderr == ""
+
+
+# --- the read commands, over a store built by hand ------------------------------------------
+
+FIRST = "3f9a1c2b-aaaa-4222-8333-444444444444"
+SECOND = "7bc80254-bbbb-4222-8333-444444444444"
+
+
+@pytest.fixture
+def indexed(cocomem_home: Paths, monkeypatch: pytest.MonkeyPatch) -> Paths:
+    """A store with two sessions, set up, and no daemon to wait for."""
+    conn = create_store(cocomem_home)
+    add_session(
+        conn,
+        FIRST,
+        [
+            Ev("prompt", "is the wallaby test flaky"),
+            Ev("tool_call", "pytest -q", tool="Bash"),
+            Ev("tool_result", "wallaby: 1 failed", tool="Bash", is_error=True, call_seq=1),
+            Ev("answer", "yes, the wallaby test fails one time in ten"),
+        ],
+        started_at="2026-11-20T10:00:00Z",
+        started_by="user",
+        commands=[Cmd(seq=1, command="pytest -q", ok=False)],
+    )
+    add_session(
+        conn,
+        SECOND,
+        [Ev("agent_message", "look at the wallaby test again"), Ev("answer", "wallaby fixed")],
+        started_at="2026-11-28T10:00:00Z",
+        started_by="agent",
+    )
+    conn.close()
+    save_settings(cocomem_home, Settings())
+    monkeypatch.setenv("COCOMEM_NO_DAEMON", "1")
+    return cocomem_home
+
+
+def test_search_sorts_by_time_and_takes_a_range_of_records(indexed: Paths) -> None:
+    def addresses(*options: str) -> list[str]:
+        result = cocomem("search", "--all", "wallaby", *options)
+        assert result.returncode == 0, result.stderr
+        return [line.split()[0] for line in result.stdout.splitlines() if line[:1].strip()]
+
+    first, second = FIRST[:8], SECOND[:8]
+    assert addresses("--sort", "newest") == [f"{second}:1", f"{second}:0", f"{first}:3"] + [
+        f"{first}:2",
+        f"{first}:0",
+    ]
+    assert addresses("--sort", "oldest", "-n", "2") == [f"{first}:0", f"{first}:2", "Hits"]
+    assert addresses("--sort", "oldest", "-n", "2", "--offset", "4") == [f"{second}:1"]
+    assert addresses("--session", first, "--from", "1", "--to", "2") == [f"{first}:2"]
+    assert addresses("--kind", "agent_message") == [f"{second}:0"]
+    as_json = json.loads(cocomem("search", "--all", "--json", "--sort", "oldest", "wallaby").stdout)
+    assert (as_json["sort"], as_json["total"]) == ("oldest", 5)
+
+    # A record number without its session is a usage error, and so is an unknown sort.
+    for options in (["--from", "1"], ["--to", "2"], ["--from", "1", "--to", "2"]):
+        refused = cocomem("search", "--all", "wallaby", *options)
+        assert refused.returncode == 2 and refused.stdout == "", options
+        assert "--session" in refused.stderr
+    assert cocomem("search", "--all", "wallaby", "--sort", "latest").returncode == 2
+
+
+def test_search_counts(indexed: Paths) -> None:
+    def count(*options: str) -> str:
+        result = cocomem("search", "--all", "wallaby", "--count", *options)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    first, second = FIRST[:8], SECOND[:8]
+    assert count() == "5 events match.\n"
+    assert count("--since", "2026-11-25") == "2 events match.\n"
+    assert count("--session", first, "--from", "1") == "2 events match.\n"
+    assert count("--by", "session").splitlines() == [
+        "5 events match, in 2 sessions.",
+        f"3  {first}  latest 2026-11-20 10:03  app",
+        f"2  {second}  latest 2026-11-28 10:01  app",
+    ]
+    assert count("--by", "kind").splitlines() == [
+        "5 events match, in 4 kinds.",
+        "2  answer",
+        "1  agent_message",
+        "1  prompt",
+        "1  tool_result",
+    ]
+    assert count("--by", "day").splitlines()[1:] == ["2  2026-11-28", "3  2026-11-20"]
+    assert count("--by", "project").splitlines()[1:] == ["5  github.com/acme/app"]
+    assert count("--by", "kind", "-n", "1").splitlines()[1:] == [
+        "2  answer",
+        "These are the 1 largest of 4 kinds. Raise -n to see more.",
+    ]
+    as_json = json.loads(count("--by", "session", "--json"))
+    assert (as_json["count"], as_json["n_groups"]) == (5, 2)
+    assert [g["count"] for g in as_json["groups"]] == [3, 2]
+    assert json.loads(count("--json")) == {"count": 5, "other_projects_hits": None}
+    assert cocomem("search", "--all", "wallaby", "--count", "--by", "month").returncode == 2
+
+
+def test_query_says_when_it_reads_all_the_text(indexed: Paths) -> None:
+    scan = "SELECT e.seq FROM events e WHERE e.text LIKE '%wallaby test%' ORDER BY e.ts"
+    result = cocomem("query", scan)
+    assert result.returncode == 0
+    assert result.stdout.split() == ["seq", "---", "0", "3", "0"]
+    assert result.stderr.startswith("note: this query reads the text of every row with LIKE.")
+    assert "events_fts MATCH '\"wallaby test\"'" in result.stderr
+
+    as_json = cocomem("query", "--json", scan)
+    assert as_json.stderr == ""
+    parsed = json.loads(as_json.stdout)
+    assert parsed["rows"] == [[0], [3], [0]] and len(parsed["notes"]) == 1
+
+    for quiet in (
+        "SELECT e.seq FROM events_fts JOIN events e ON e.rowid = events_fts.rowid "
+        "WHERE events_fts MATCH '\"wallaby test\"'",
+        "SELECT session_id FROM sessions WHERE title LIKE '%wallaby%'",
+    ):
+        result = cocomem("query", quiet)
+        assert result.returncode == 0 and result.stderr == "", quiet
+
+    # The join that pairs a command with what it printed.
+    printed = cocomem(
+        "query",
+        "--json",
+        "SELECT c.command, r.text FROM commands c JOIN events r ON r.source = c.source "
+        "AND r.session_id = c.session_id AND r.call_seq = c.seq AND r.call_block = c.block",
+    )
+    assert json.loads(printed.stdout)["rows"] == [["pytest -q", "wallaby: 1 failed"]]
+
+
+def test_read_and_sessions_show_the_new_columns(indexed: Paths) -> None:
+    first, second = FIRST[:8], SECOND[:8]
+    shown = cocomem("read", f"{first}:2", "--around", "0").stdout.splitlines()
+    assert (
+        shown[2] == f"{first}:2  tool_result(Bash)  2026-11-20 10:02  turn 0  error  call {first}:1"
+    )
+    assert f"{second}:0  agent_message  " in cocomem("read", second, "--from", "0").stdout
+
+    def listed(*options: str) -> list[str]:
+        result = cocomem("sessions", "--all", *options)
+        assert result.returncode == 0, result.stderr
+        return [line.split()[0] for line in result.stdout.splitlines()]
+
+    assert listed() == [second, first]
+    assert listed("--started-by", "user") == [first]
+    assert listed("--started-by", "agent") == [second]
+    as_json = json.loads(cocomem("sessions", "--all", "--json").stdout)
+    assert [s["started_by"] for s in as_json] == ["agent", "user"]
+    refused = cocomem("sessions", "--all", "--started-by", "robot")
+    assert refused.returncode == 2 and "user, agent" in refused.stderr
+
+    described = cocomem("describe").stdout
+    assert "HOW TO QUERY" in described and "VIEW event_details " in described
 
 
 def test_sources_and_exclude_commands(cocomem_home: Paths) -> None:

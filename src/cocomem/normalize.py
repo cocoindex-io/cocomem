@@ -16,7 +16,8 @@ import os
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from cocomem.model import (
     KIND_ANSWER,
@@ -29,15 +30,20 @@ from cocomem.model import (
     KIND_TOOL_RESULT,
     LINK_COMMIT,
     LINK_PR,
+    OP_DELETE,
     OP_EDIT,
     OP_READ,
     OP_WRITE,
+    VIA_GIT,
+    VIA_SHELL,
+    VIA_TOOL,
     Checkout,
     CommandRow,
     EventRow,
     FileTouchRow,
     LinkRow,
     RawBlock,
+    RawRecord,
     RawSession,
     SessionRow,
     SessionRows,
@@ -85,6 +91,7 @@ _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _FIRST_WORD_RE = re.compile(r"""(?:"([^"]*)"|'([^']*)'|([^\s;&|()<>]+))""")
 
 # An ISO 8601 date and time, as both agents write it.
+_STORED_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
 _TIMESTAMP_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
 )
@@ -102,7 +109,70 @@ class _Turn:
     prompt_parts: list[str] = field(default_factory=list)  # redacted
     answer: str | None = None
     n_tool_calls: int = 0
-    edited: set[str] = field(default_factory=set)
+    typed: bool = False  # it starts with a prompt, not with a task
+
+
+class _Place(NamedTuple):
+    """Where an event is, and the turn and time it has."""
+
+    seq: int
+    block: int
+    turn: int | None
+    ts: str | None
+
+
+# Git commands that rewrite files of the working tree. The log then reports every file they
+# changed, often hundreds; those are changes on disk, not edits.
+_GIT_MOVES_FILES = re.compile(
+    r"""(?:git(?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--?[\w-]+(?:=\S+)?))*\s+
+        (?:checkout|switch|pull|merge|rebase|reset|stash|cherry-pick|revert|restore|clone
+           |worktree)
+      |gh\s+pr\s+checkout)\b""",
+    re.VERBOSE,
+)
+_COMMAND_SEPARATORS = re.compile(r"&&|\|\||[;|\n]")
+
+
+# Programs that only read or print, which often accompany a git command (`git pull | tail`).
+_READ_ONLY_PROGRAMS = frozenset(
+    "cd git gh echo printf tail head grep egrep rg wc cat ls pwd true sort uniq cut export "
+    "test [ sleep date".split()
+)
+_WRITES_A_FILE = re.compile(r"(?<![0-9&])>{1,2}(?!&)\s*(?!/dev/null)\S")
+
+
+def moves_files_with_git(command: str) -> bool:
+    """Whether a shell command changed files only by having git rewrite the working tree.
+
+    True when one part of the command is a git command that rewrites the tree (checkout,
+    pull, merge, rebase, reset, stash, ...) and every other part only reads or prints
+    (`cd`, another git command, `echo`, `tail`, `grep`, ...) and writes no file. A command
+    that also runs anything else (`git checkout -b x && sed -i ...`) may have edited the
+    files itself, so it does not count: its changes stay edits. Applying a patch
+    (`git apply`, `git am`) is an edit too.
+    """
+    parts = [part.strip() for part in _COMMAND_SEPARATORS.split(command) if part.strip()]
+    if not parts:
+        return False
+    for part in parts:
+        words = part.split(None, 1)
+        if words[0] not in _READ_ONLY_PROGRAMS or _WRITES_A_FILE.search(part):
+            return False
+    return any(_GIT_MOVES_FILES.match(part) for part in parts)
+
+
+def _command_text(call: RawBlock) -> str:
+    """The shell command of a tool call, or an empty string when it is not a shell call."""
+    command = (call.tool_input or {}).get("command")
+    return command if isinstance(command, str) else ""
+
+
+@dataclass(frozen=True)
+class _Call:
+    """A tool call and the place of its event."""
+
+    block: RawBlock
+    at: _Place
 
 
 def normalize(
@@ -111,28 +181,64 @@ def normalize(
     source = src.name
     session_id = raw.session_id
 
-    # Tool pairing: a result finds its call, and a call its result, by the call id.
-    calls: dict[str, RawBlock] = {}
+    # Tool pairing: a result finds its call, and a call its result, by the call id. The
+    # place of every call is known before the events are built, so that a result can
+    # name its call wherever the two are in the file.
+    calls: dict[str, _Call] = {}
     result_failed: dict[str, bool] = {}
+    n_turns = 0
     for record in raw.records:
-        for block in record.blocks:
+        n_turns += _starts_turn(record)
+        for index, block in enumerate(record.blocks):
             if block.tool_call_id is None:
                 continue
             if block.kind == KIND_TOOL_CALL:
-                calls.setdefault(block.tool_call_id, block)
+                calls.setdefault(
+                    block.tool_call_id,
+                    _Call(
+                        block,
+                        _Place(
+                            record.seq,
+                            index,
+                            n_turns - 1 if n_turns else None,
+                            _timestamp(record.ts),
+                        ),
+                    ),
+                )
             elif block.kind == KIND_TOOL_RESULT:
                 result_failed.setdefault(block.tool_call_id, block.is_error)
-    echo_call_ids = {call_id for call_id, call in calls.items() if is_cocomem_call(call)}
+    echo_call_ids = {call_id for call_id, call in calls.items() if is_cocomem_call(call.block)}
 
     events: list[EventRow] = []
     turns: list[_Turn] = []
-    file_touches: list[FileTouchRow] = []
+    file_touches: dict[tuple[int, int, str], FileTouchRow] = {}
     commands: list[CommandRow] = []
     links: dict[tuple[str, str], LinkRow] = {}
     current: _Turn | None = None
     n_tool_calls = 0
     started_at: str | None = None
     last_event_at: str | None = None
+
+    def touch(path: str, op: str, ok: int | None, via: str, at: _Place) -> None:
+        """Add a file touch at the place of an event. The first one of a file there stays."""
+        abs_path = _absolute_path(path, raw.cwd)
+        safe_abs_path = redact(abs_path)
+        file_touches.setdefault(
+            (at.seq, at.block, safe_abs_path),
+            FileTouchRow(
+                source=source,
+                session_id=session_id,
+                seq=at.seq,
+                block=at.block,
+                abs_path=safe_abs_path,
+                turn=at.turn,
+                ts=at.ts,
+                path=redact(relative_path(abs_path, checkout.checkout_root)),
+                op=op,
+                ok=ok,
+                via=via,
+            ),
+        )
 
     for record in raw.records:
         if not record.blocks:
@@ -143,9 +249,14 @@ def normalize(
             last_event_at = ts
 
         # A record with a prompt or task block starts a turn; all its blocks belong to it.
-        if any(b.kind in _TURN_START_KINDS for b in record.blocks):
+        if _starts_turn(record):
             current = _Turn(
-                turn=len(turns), first_seq=seq, last_seq=seq, started_at=ts, ended_at=ts
+                turn=len(turns),
+                first_seq=seq,
+                last_seq=seq,
+                started_at=ts,
+                ended_at=ts,
+                typed=any(b.kind == KIND_PROMPT for b in record.blocks),
             )
             turns.append(current)
         elif current is not None:
@@ -157,19 +268,26 @@ def normalize(
             kind = block.kind
             text = block.text
             tool = block.tool
+            here = _Place(seq, index, turn, ts)
             call = calls.get(block.tool_call_id) if block.tool_call_id is not None else None
             found: list[tuple[str, str]] = []
 
             if kind == KIND_TOOL_RESULT:
                 if tool is None and call is not None:
-                    tool = call.tool
+                    tool = call.block.tool
                 if block.tool_call_id in echo_call_ids:
                     # Output of cocomem itself holds text of older sessions. Stored, it
                     # would be found again by every later search, and its links would be
                     # taken for this session's.
                     text = ECHO_PLACEHOLDER
                 else:
-                    found = list(_result_links(text, call))
+                    found = list(_result_links(text, call.block if call is not None else None))
+                # A file the shell command changed is a touch of the call, not of its output.
+                if block.shell_changes:
+                    shell_command = _command_text(call.block) if call is not None else ""
+                    via = VIA_GIT if moves_files_with_git(shell_command) else VIA_SHELL
+                    for path, op in block.shell_changes:
+                        touch(path, op, 1, via, call.at if call is not None else here)
             elif kind == KIND_LINK and block.link is not None:
                 found = [block.link]
             for link_kind, ref in found:
@@ -180,6 +298,7 @@ def normalize(
 
             redacted = redact(text)
             stored, truncated = _capped(redacted, kind)
+            answered = call.at if kind == KIND_TOOL_RESULT and call is not None else None
             events.append(
                 EventRow(
                     source=source,
@@ -193,27 +312,29 @@ def normalize(
                     text=stored,
                     truncated=int(truncated),
                     is_error=int(block.is_error),
+                    call_seq=answered.seq if answered is not None else None,
+                    call_block=answered.block if answered is not None else None,
                 )
             )
 
-            touched: list[tuple[str, str]] = []
             if kind == KIND_TOOL_CALL:
                 n_tool_calls += 1
                 if current is not None:
                     current.n_tool_calls += 1
                 tool_input = block.tool_input or {}
-                op = _FILE_TOOL_OPS.get(tool or "")
-                if op is not None:
-                    path = tool_input.get("file_path", tool_input.get("notebook_path"))
-                    if isinstance(path, str) and path:
-                        touched.append((path, op))
+                failed = (
+                    result_failed.get(block.tool_call_id)
+                    if block.tool_call_id is not None
+                    else None
+                )
+                ok = None if failed is None else int(not failed)
+                file_op = _FILE_TOOL_OPS.get(tool or "")
+                if file_op is not None:
+                    file_path = tool_input.get("file_path", tool_input.get("notebook_path"))
+                    if isinstance(file_path, str) and file_path:
+                        touch(file_path, file_op, ok, VIA_TOOL, here)
                 command = tool_input.get("command")
                 if tool == "Bash" and isinstance(command, str):
-                    failed = (
-                        result_failed.get(block.tool_call_id)
-                        if block.tool_call_id is not None
-                        else None
-                    )
                     # The event text of a Bash call is its command, already redacted.
                     safe_command = redacted if command == text else redact(command)
                     commands.append(
@@ -226,7 +347,7 @@ def normalize(
                             ts=ts,
                             command=_capped(safe_command, kind)[0],
                             program=command_program(safe_command),
-                            ok=None if failed is None else int(not failed),
+                            ok=ok,
                         )
                     )
             elif kind == KIND_COMMAND:
@@ -244,34 +365,25 @@ def normalize(
                     )
                 )
             elif kind == KIND_FILE_CHANGE:
-                touched.extend(block.changes or [])
+                applied = None if block.ok is None else int(block.ok)
+                for path, op in block.changes or []:
+                    touch(path, op, applied, VIA_TOOL, here)
             elif kind == KIND_ANSWER and current is not None:
                 current.answer = stored
             elif kind in _TURN_START_KINDS and current is not None:
                 current.prompt_parts.append(redacted)
 
-            seen_paths: set[str] = set()
-            for path, op in touched:
-                abs_path = _absolute_path(path, raw.cwd)
-                safe_abs_path = redact(abs_path)
-                if safe_abs_path in seen_paths:
-                    continue
-                seen_paths.add(safe_abs_path)
-                file_touches.append(
-                    FileTouchRow(
-                        source=source,
-                        session_id=session_id,
-                        seq=seq,
-                        block=index,
-                        abs_path=safe_abs_path,
-                        turn=turn,
-                        ts=ts,
-                        path=redact(relative_path(abs_path, checkout.checkout_root)),
-                        op=op,
-                    )
-                )
-                if current is not None and op in (OP_EDIT, OP_WRITE):
-                    current.edited.add(safe_abs_path)
+    # A file counts as edited in a turn when a change to it was not refused. Files that a
+    # git command brought in were not edited by anyone.
+    edited: dict[int, set[str]] = {}
+    for row in file_touches.values():
+        if (
+            row.turn is not None
+            and row.op in (OP_EDIT, OP_WRITE, OP_DELETE)
+            and row.ok != 0
+            and row.via != VIA_GIT
+        ):
+            edited.setdefault(row.turn, set()).add(row.abs_path)
 
     turn_rows = [
         TurnRow(
@@ -285,7 +397,7 @@ def normalize(
             prompt=_capped("\n\n".join(t.prompt_parts), KIND_PROMPT)[0],
             answer=t.answer,
             n_tool_calls=t.n_tool_calls,
-            n_files_edited=len(t.edited),
+            n_files_edited=len(edited.get(t.turn, ())),
         )
         for t in turns
     ]
@@ -295,6 +407,7 @@ def normalize(
         agent=src.agent,
         parent_session_id=_redacted(raw.parent_session_id),
         agent_name=_redacted(raw.agent_name),
+        started_by=raw.started_by,
         project_id=checkout.project_id,
         project_name=checkout.project_name,
         cwd=_redacted(raw.cwd),
@@ -305,8 +418,8 @@ def normalize(
         last_event_at=last_event_at,
         n_records=raw.n_records,
         n_events=len(events),
-        # A subagent transcript holds no text the user typed.
-        n_prompts=len(turns) if raw.parent_session_id is None else 0,
+        # A session another agent started holds tasks, not text the user typed.
+        n_prompts=sum(t.typed for t in turns),
         n_tool_calls=n_tool_calls,
         n_unknown_records=raw.n_unknown_records,
         n_bad_lines=raw.n_bad_lines,
@@ -317,10 +430,14 @@ def normalize(
         session=session,
         events=events,
         turns=turn_rows,
-        file_touches=file_touches,
+        file_touches=list(file_touches.values()),
         commands=commands,
         links=list(links.values()),
     )
+
+
+def _starts_turn(record: RawRecord) -> bool:
+    return any(block.kind in _TURN_START_KINDS for block in record.blocks)
 
 
 def is_cocomem_call(call: RawBlock) -> bool:
@@ -376,8 +493,24 @@ def _redacted(value: str | None) -> str | None:
 
 
 def _timestamp(value: str | None) -> str | None:
-    """The time of a record when it has the form of a time, else None."""
-    return value if value is not None and _TIMESTAMP_RE.fullmatch(value) else None
+    """The time of a record when it has the form of a time, else None.
+
+    Times are compared as strings by every query, so every stored time has one form:
+    UTC with milliseconds, `2026-01-02T10:00:00.000Z`. A time with another offset is
+    converted, and one with no offset is taken as UTC.
+    """
+    if value is None or not _TIMESTAMP_RE.fullmatch(value):
+        return None
+    if _STORED_TIME_RE.fullmatch(value):
+        return value  # the form both agents write; nothing to do
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    moment = moment.astimezone(UTC)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
 def _capped(text: str, kind: str) -> tuple[str, bool]:

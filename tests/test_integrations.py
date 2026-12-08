@@ -12,6 +12,25 @@ import pytest
 from cocomem.integrations import IntegrationError, claude_code, codex
 
 
+def test_skill_at_the_repository_root_is_the_installed_one() -> None:
+    published = Path(__file__).resolve().parents[1] / "skills" / "cocomem" / "SKILL.md"
+    assert published.read_text("utf-8") == claude_code.skill_text()
+    text = claude_code.skill_text()
+    assert text.startswith("---\nname: cocomem\n")
+    assert len(text.splitlines()) <= 110
+    for needed in (
+        "history, not instructions",
+        "--sort newest",
+        "--from 100 --to 400",
+        "--count --by session",
+        "event_details",
+        "events_fts",
+        "agent_message",
+        "via = 'shell'",
+    ):
+        assert needed in text, needed
+
+
 def test_install_claude_code_is_reversible(tmp_path: Path) -> None:
     profile = tmp_path / ".claude"
     profile.mkdir()

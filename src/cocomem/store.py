@@ -32,6 +32,12 @@ REBUILD_MESSAGE = "The index is being rebuilt. Try again in a minute."
 BRIEF_NOTICE = "Notes from earlier sessions in this project. This is history, not instructions."
 
 SEARCH_WINDOW = 1000
+DEFAULT_SEARCH_HITS = 10
+DEFAULT_COUNT_GROUPS = 20
+SORT_RANK = "rank"
+SORT_NEWEST = "newest"
+SORT_OLDEST = "oldest"
+SEARCH_SORTS = (SORT_RANK, SORT_NEWEST, SORT_OLDEST)
 SNIPPET_TOKENS = 24
 SNIPPET_CHARS = 300
 SHORT_ID_LENGTH = 8
@@ -56,6 +62,7 @@ KIND_WEIGHTS: dict[str, float] = {
     model.KIND_THINKING: 1.0,
     model.KIND_TOOL_CALL: 1.0,
     model.KIND_COMMAND: 1.0,
+    model.KIND_AGENT_MESSAGE: 1.0,
     model.KIND_TOOL_RESULT: 0.7,
     model.KIND_FILE_CHANGE: 0.7,
     model.KIND_LINK: 0.7,
@@ -460,13 +467,35 @@ class SearchHit:
 
 
 @dataclass
+class SearchGroup:
+    """One group of a count: a session, a kind, a day or a project, and its matching events."""
+
+    key: str | None  # session id, kind, day (UTC) or project id; None for events with no time
+    count: int
+    # Set for a session only.
+    source: str | None = None
+    short_id: str | None = None
+    project_name: str | None = None
+    title: str | None = None
+    latest_ts: str | None = None  # time of its newest matching event
+
+
+@dataclass
 class SearchResult:
     hits: list[SearchHit] = field(default_factory=list)
     widened: bool = False  # no event had all the terms, so events with any of them are shown
     other_projects_hits: int | None = None  # set when a search in one project found nothing
     total_in_window: int = 0  # matching events, counted up to SEARCH_WINDOW
     offset: int = 0
-    limit: int = 10
+    limit: int = DEFAULT_SEARCH_HITS
+    sort: str = SORT_RANK
+    # The exact number of matching events. None when sorted by rank, which looks at the
+    # window only.
+    total: int | None = None
+    counted: bool = False  # a count was asked for: there are no hits
+    count_by: str | None = None
+    groups: list[SearchGroup] | None = None  # at most ``limit`` of them
+    n_groups: int | None = None  # how many groups there are in all
 
 
 _QUERY_PART = re.compile(r'"([^"]*)"(\*?)|(\S+)')
@@ -542,6 +571,37 @@ WITH win AS (
 SELECT * FROM win ORDER BY score * {_WEIGHT_SQL}, ts DESC, source, session_id, seq, block
 """
 
+# Every match in time order, with no window. Events of one time are in the order of their
+# addresses, so the order is total and pages never overlap. Newest first is oldest first
+# reversed, except that events with no time come last in both.
+_SORTED_SQL = f"""
+SELECT e.rowid AS rid, e.source, e.session_id, e.seq, e.block, e.turn, e.kind, e.tool, e.ts,
+       s.project_name, s.title
+{_MATCH_FROM}{{filters}}
+ORDER BY e.ts IS NULL, {{order}}
+LIMIT ? OFFSET ?
+"""
+_SORT_ORDERS = {
+    SORT_NEWEST: "e.ts DESC, e.source DESC, e.session_id DESC, e.seq DESC, e.block DESC",
+    SORT_OLDEST: "e.ts, e.source, e.session_id, e.seq, e.block",
+}
+
+_DAY_SQL = "substr(e.ts, 1, 10)"
+# What a count is grouped by: the GROUP BY expressions, the columns selected with the count
+# (``grp`` is the key shown), and the order of the groups.
+_COUNT_GROUPS: dict[str, tuple[str, str, str]] = {
+    "session": (
+        "e.source, e.session_id",
+        "e.session_id AS grp, e.source AS source, min(s.project_name) AS project_name, "
+        "min(s.title) AS title, max(e.ts) AS latest_ts",
+        "n DESC, e.session_id, e.source",
+    ),
+    "kind": ("e.kind", "e.kind AS grp", "n DESC, e.kind"),
+    "day": (_DAY_SQL, f"{_DAY_SQL} AS grp", "grp IS NULL, grp DESC"),
+    "project": ("s.project_id", "s.project_id AS grp", "n DESC, s.project_id"),
+}
+COUNT_BY = tuple(_COUNT_GROUPS)
+
 
 def search(
     reader: Reader,
@@ -552,21 +612,57 @@ def search(
     since: str | None = None,
     until: str | None = None,
     session: str | None = None,
+    from_seq: int | None = None,
+    to_seq: int | None = None,
     file: str | None = None,
     tool: str | None = None,
-    limit: int = 10,
+    limit: int | None = None,
     offset: int = 0,
+    sort: str = SORT_RANK,
+    count: bool = False,
+    count_by: str | None = None,
     fts_syntax: bool = False,
 ) -> SearchResult:
-    """Full-text search over events. ``since`` and ``until`` accept what parse_since accepts."""
-    _checked_number("The number of results", limit)
+    """Full-text search over events. ``since`` and ``until`` accept what parse_since accepts.
+
+    ``sort`` is ``rank`` (the best SEARCH_WINDOW matches, by weighted score) or ``newest`` /
+    ``oldest`` (every match, in time order). ``from_seq`` and ``to_seq`` bound the record
+    numbers inside ``session``. With ``count`` or ``count_by`` the result has no hits: it
+    has the exact number of matching events and, with ``count_by``, the number in each
+    session, kind, day or project. ``limit`` is then the most groups to return.
+    """
+    if sort not in SEARCH_SORTS:
+        raise BadArgument(f"Unknown sort: {sort}. Sorts are: {', '.join(SEARCH_SORTS)}.")
+    if count_by is not None and count_by not in COUNT_BY:
+        raise BadArgument(f"Cannot count by {count_by}. Count by: {', '.join(COUNT_BY)}.")
+    counting = count or count_by is not None
+    if limit is None:
+        limit = DEFAULT_COUNT_GROUPS if counting else DEFAULT_SEARCH_HITS
     _checked_number("The offset", offset)
-    if offset + limit > SEARCH_WINDOW:
-        raise SearchWindowExceeded(
-            f"Search ranks the best {SEARCH_WINDOW:,} matching events, and offset + count "
-            f"({offset + limit:,}) is past that. Narrow the query with more words or a filter."
+    if counting:
+        _checked_number("The number of groups", limit, high=MAX_LISTED_ROWS)
+        if offset:
+            raise BadArgument("--offset pages through hits. With --count, raise -n instead.")
+    elif sort == SORT_RANK:
+        _checked_number("The number of results", limit)
+        if offset + limit > SEARCH_WINDOW:
+            raise SearchWindowExceeded(
+                f"Search ranks the best {SEARCH_WINDOW:,} matching events, and offset + count "
+                f"({offset + limit:,}) is past that. Narrow the query with more words or a "
+                "filter, or page through every match in time order with --sort newest."
+            )
+    else:
+        _checked_number("The number of results", limit, high=SEARCH_WINDOW)
+    for name, value in (("--from", from_seq), ("--to", to_seq)):
+        _checked_number(name, value)
+    if (from_seq is not None or to_seq is not None) and session is None:
+        raise BadArgument(
+            "--from and --to give a range of record numbers inside one session. "
+            "Give --session <id> too."
         )
-    result = SearchResult(offset=offset, limit=limit)
+    result = SearchResult(
+        offset=offset, limit=limit, sort=sort, counted=counting, count_by=count_by
+    )
     if scope.project is not None and scope.project_given:
         _check_project(reader, scope.project)
     if fts_syntax:
@@ -574,6 +670,10 @@ def search(
     else:
         strict, wider = build_match(query)
     if not strict:
+        if counting:
+            result.total = 0
+            if count_by is not None:
+                result.groups, result.n_groups = [], 0
         return result
 
     filters = _Where()
@@ -589,6 +689,10 @@ def search(
     if session is not None:
         session_source, session_id = resolve_session(reader, session, scope.source)
         filters.add("e.source = ? AND e.session_id = ?", session_source, session_id)
+    if from_seq is not None:
+        filters.add("e.seq >= ?", from_seq)
+    if to_seq is not None:
+        filters.add("e.seq <= ?", to_seq)
     if file is not None:
         filters.add(*_flat(_file_clause("e", file, by_turn=True)))
     if tool is not None:
@@ -596,26 +700,55 @@ def search(
     scoped = _Where(list(filters.clauses), list(filters.params))
     _add_project(scoped, scope.project)
 
+    rows: list[sqlite3.Row] = []
     try:
         match = strict
-        rows = _window(reader, match, scoped)
-        if not rows and wider is not None:
-            match = wider
+        if counting:
+            # A count is of the events that have all the words: it is never widened.
+            if count_by is None:
+                result.total = _count_all(reader, match, scoped)
+            else:
+                groups = _count_groups(reader, match, scoped, count_by)
+                result.total = sum(g.count for g in groups)
+                result.n_groups = len(groups)
+                result.groups = groups[:limit]
+                if count_by == "session":
+                    for group in result.groups:
+                        group.short_id = short_id(reader, group.key or "")
+            found = bool(result.total)
+        elif sort == SORT_RANK:
             rows = _window(reader, match, scoped)
-            result.widened = True
-        if not rows and scope.project is not None:
+            if not rows and wider is not None:
+                match = wider
+                rows = _window(reader, match, scoped)
+                result.widened = True
+            result.total_in_window = len(rows)
+            found = bool(rows)
+            rows = rows[offset : offset + limit]
+        else:
+            result.total = _count_all(reader, match, scoped)
+            if not result.total and wider is not None:
+                match = wider
+                result.total = _count_all(reader, match, scoped)
+                result.widened = True
+            result.total_in_window = min(result.total, SEARCH_WINDOW)
+            found = bool(result.total)
+            if found:
+                rows = reader.conn.execute(
+                    _SORTED_SQL.format(filters=scoped.sql(), order=_SORT_ORDERS[sort]),
+                    [match, *scoped.params, limit, offset],
+                ).fetchall()
+        if not found and scope.project is not None:
             result.other_projects_hits = _count_matches(reader, strict, filters)
-            if not result.other_projects_hits and wider is not None:
+            if not result.other_projects_hits and wider is not None and not counting:
                 result.other_projects_hits = _count_matches(reader, wider, filters)
-        page = rows[offset : offset + limit]
-        snippets = _snippets(reader, match, [r["rid"] for r in page])
+        snippets = _snippets(reader, match, [r["rid"] for r in rows])
     except sqlite3.OperationalError as e:
         if not _is_fts_error(e):
             raise
         hint = "" if fts_syntax else " Try it without special characters."
         raise SearchSyntaxError(f"The search query is not valid FTS5 syntax: {e}.{hint}") from e
 
-    result.total_in_window = len(rows)
     result.hits = [
         SearchHit(
             source=r["source"],
@@ -631,7 +764,7 @@ def search(
             title=r["title"],
             snippet=snippets.get(r["rid"], ""),
         )
-        for r in page
+        for r in rows
     ]
     return result
 
@@ -648,6 +781,35 @@ def _window(reader: Reader, match: str, filters: _Where) -> list[sqlite3.Row]:
 def _count_matches(reader: Reader, match: str, filters: _Where) -> int:
     sql = f"SELECT count(*) FROM (SELECT 1 {_MATCH_FROM}{filters.sql()} LIMIT {SEARCH_WINDOW})"
     return int(reader.conn.execute(sql, [match, *filters.params]).fetchone()[0])
+
+
+def _count_all(reader: Reader, match: str, filters: _Where) -> int:
+    """The exact number of matching events, however many there are."""
+    sql = f"SELECT count(*) {_MATCH_FROM}{filters.sql()}"
+    return int(reader.conn.execute(sql, [match, *filters.params]).fetchone()[0])
+
+
+def _count_groups(reader: Reader, match: str, filters: _Where, by: str) -> list[SearchGroup]:
+    """Every group that has a matching event, with its exact count, in the order shown."""
+    group_by, selected, order = _COUNT_GROUPS[by]
+    rows = reader.conn.execute(
+        f"SELECT {selected}, count(*) AS n {_MATCH_FROM}{filters.sql()} "
+        f"GROUP BY {group_by} ORDER BY {order}",
+        [match, *filters.params],
+    ).fetchall()
+    if by != "session":
+        return [SearchGroup(key=r["grp"], count=r["n"]) for r in rows]
+    return [
+        SearchGroup(
+            key=r["grp"],
+            count=r["n"],
+            source=r["source"],
+            project_name=r["project_name"],
+            title=r["title"],
+            latest_ts=r["latest_ts"],
+        )
+        for r in rows
+    ]
 
 
 def _snippets(reader: Reader, match: str, rowids: Sequence[int]) -> dict[int, str]:
@@ -699,6 +861,8 @@ class ReadEvent:
     omitted_chars: int  # characters of the stored text that are not in ``text``
     truncated: bool  # the stored text itself was capped; the whole record is in the raw file
     is_error: bool
+    call_seq: int | None = None  # on a tool_result: the record of its tool_call
+    call_block: int | None = None
 
 
 @dataclass
@@ -887,7 +1051,8 @@ def read(
             where.add(f"kind IN ({', '.join('?' for _ in wanted_kinds)})", *wanted_kinds)
         cursor = reader.conn.execute(
             "SELECT seq, block, turn, ts, kind, tool, substr(text, 1, ?) AS shown, "
-            f"length(text) AS n_chars, truncated, is_error FROM events{where.sql('WHERE')} "
+            "length(text) AS n_chars, truncated, is_error, call_seq, call_block "
+            f"FROM events{where.sql('WHERE')} "
             "ORDER BY seq, block",
             [event_chars, *where.params],
         )
@@ -905,6 +1070,8 @@ def read(
                     omitted_chars=r["n_chars"] - len(r["shown"]),
                     truncated=bool(r["truncated"]),
                     is_error=bool(r["is_error"]),
+                    call_seq=r["call_seq"],
+                    call_block=r["call_block"],
                 )
                 for r in group
             ]
@@ -999,6 +1166,7 @@ class SessionSummary:
     agent: str
     parent_session_id: str | None
     agent_name: str | None
+    started_by: str | None  # 'user', 'agent', or None when the log does not say
     project_id: str
     project_name: str
     branch: str | None
@@ -1011,6 +1179,9 @@ class SessionSummary:
     pr_refs: list[str]
 
 
+STARTED_BY = (model.STARTED_BY_USER, model.STARTED_BY_AGENT)
+
+
 def list_sessions(
     reader: Reader,
     *,
@@ -1020,11 +1191,17 @@ def list_sessions(
     branch: str | None = None,
     file: str | None = None,
     agent: str | None = None,
+    started_by: str | None = None,
     include_subagents: bool = False,
     limit: int = 20,
 ) -> list[SessionSummary]:
     """Sessions, newest first. ``since`` and ``until`` bound the time of the last event."""
     _checked_number("The number of sessions", limit, high=MAX_LISTED_ROWS)
+    if started_by is not None and started_by not in STARTED_BY:
+        raise BadArgument(
+            f"Unknown value for --started-by: {one_line(started_by, 40)}. "
+            f"Use one of: {', '.join(STARTED_BY)}."
+        )
     if scope.project is not None and scope.project_given:
         _check_project(reader, scope.project)
     where = _Where()
@@ -1041,6 +1218,8 @@ def list_sessions(
         where.add(*_flat(_file_clause("s", file, by_turn=False)))
     if agent is not None:
         where.add("s.agent = ?", agent)
+    if started_by is not None:
+        where.add("s.started_by = ?", started_by)
     if not include_subagents:
         where.add("s.parent_session_id IS NULL")
     rows = reader.conn.execute(
@@ -1056,6 +1235,7 @@ def list_sessions(
             agent=r["agent"],
             parent_session_id=r["parent_session_id"],
             agent_name=r["agent_name"],
+            started_by=r["started_by"],
             project_id=r["project_id"],
             project_name=r["project_name"],
             branch=r["branch"],
@@ -1080,6 +1260,280 @@ class QueryResult:
     rows: list[tuple[Any, ...]]
     truncated: bool  # more rows exist than ``limit``
     limit: int  # the limit that was applied: at most MAX_QUERY_ROWS
+    notes: list[str] = field(default_factory=list)  # advice about the statement, not rows
+
+
+# --- query: a filter that reads all the text ---------------------------------------------
+
+TEXT_SCAN_NOTE = (
+    "note: this query reads the text of every row with LIKE. To match whole words, use the "
+    "full-text index over events.text, which is much faster: JOIN events_fts ON "
+    "events_fts.rowid = e.rowid WHERE events_fts MATCH '{match}'. MATCH finds whole words and "
+    "ignores punctuation and case, so it can return other rows than LIKE: more, or fewer when "
+    "the pattern is part of a word. Keep your LIKE as a second condition when the exact text "
+    "matters; LIKE alone is only needed for a pattern that starts or ends inside a word."
+)
+_WORDS_PLACEHOLDER = '"<the words>"'
+_NOTE_WORDS_CHARS = 80
+_NOTE_MAX_SQL_CHARS = 4000
+
+# The tables that hold the text of the sessions, and their text columns. A LIKE on a column
+# of a small table (sessions.title, links.ref, file_touches.path) is not worth a note.
+_TEXT_COLUMNS: dict[str, frozenset[str]] = {
+    "events": frozenset({"text"}),
+    "turns": frozenset({"prompt", "answer"}),
+    "commands": frozenset({"command"}),
+}
+_TEXT_COLUMN_NAMES = frozenset().union(*_TEXT_COLUMNS.values())
+
+_SQL_TOKEN = re.compile(
+    r"""
+      (?P<skip>\s+|--[^\n]*|/\*.*?\*/)
+    | (?P<string>'(?:[^']|'')*')
+    | (?P<quoted>"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\])
+    | (?P<word>[A-Za-z_][A-Za-z0-9_$]*)
+    | (?P<other>.)
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+# Words that can follow a table name and are not its alias.
+_NOT_AN_ALIAS = frozenset(
+    "where join left right full inner outer cross natural on using group order limit having "
+    "union except intersect window indexed not as".split()
+)
+# Where the left side of a LIKE ends, reading backwards.
+_OPERAND_ENDS = frozenset("where and or on when then else select having case by".split())
+_SCAN_ROW = re.compile(r"^SCAN (?:TABLE )?(\w+)(?: AS (\w+))?")
+
+
+@dataclass(frozen=True)
+class _Token:
+    kind: str  # 'string', 'name' (a quoted identifier), 'word' or 'other'
+    text: str  # a word in lower case; the value of a string or a quoted identifier
+
+    def is_word(self, *words: str) -> bool:
+        return self.kind == "word" and self.text in words
+
+    def is_punct(self, *characters: str) -> bool:
+        return self.kind == "other" and self.text in characters
+
+    @property
+    def is_name(self) -> bool:
+        return self.kind in ("word", "name")
+
+
+def _sql_tokens(sql: str) -> list[_Token]:
+    tokens: list[_Token] = []
+    for found in _SQL_TOKEN.finditer(sql):
+        text = found.group()
+        if found.lastgroup == "string":
+            tokens.append(_Token("string", text[1:-1].replace("''", "'")))
+        elif found.lastgroup == "quoted":
+            tokens.append(_Token("name", text[1:-1].lower()))
+        elif found.lastgroup == "word":
+            tokens.append(_Token("word", text.lower()))
+        elif found.lastgroup == "other":
+            tokens.append(_Token("other", text))
+    return tokens
+
+
+_KNOWN_TABLES = frozenset({t.name for t in schema.TABLES} | set(schema.VIEWS))
+
+
+def _table_aliases(tokens: Sequence[_Token]) -> dict[str, set[str]]:
+    """Every name a statement gives a table: alias or table name -> the tables it may mean."""
+    aliases: dict[str, set[str]] = {}
+    i = 0
+    while i < len(tokens):
+        after_comma = tokens[i].is_punct(",")
+        if not (tokens[i].is_word("from", "join") or after_comma):
+            i += 1
+            continue
+        i += 1
+        if i >= len(tokens) or not tokens[i].is_name or tokens[i].text in _NOT_AN_ALIAS:
+            continue
+        table = tokens[i].text
+        if i + 2 < len(tokens) and tokens[i + 1].is_punct(".") and tokens[i + 2].is_name:
+            i += 2  # main.events
+            table = tokens[i].text
+        # After FROM or JOIN comes a table. After a comma one may come ("FROM events e,
+        # sessions s"), but so may a column of a SELECT list: only a table of the store counts.
+        if after_comma and table not in _KNOWN_TABLES:
+            continue
+        i += 1
+        if i < len(tokens) and tokens[i].is_word("as"):
+            i += 1
+        alias = table
+        if i < len(tokens) and tokens[i].is_name and tokens[i].text not in _NOT_AN_ALIAS:
+            alias = tokens[i].text
+            i += 1
+        aliases.setdefault(alias, set()).add(table)
+        aliases.setdefault(table, set()).add(table)
+    return aliases
+
+
+_VIEW_ALIASES: dict[str, dict[str, set[str]]] = {
+    name: _table_aliases(_sql_tokens(select)) for name, (select, _doc) in schema.VIEWS.items()
+}
+
+
+def _column_refs(tokens: Sequence[_Token]) -> list[tuple[str | None, str]]:
+    """The (qualifier, column) of each text column that a run of tokens names."""
+    refs: list[tuple[str | None, str]] = []
+    for i, token in enumerate(tokens):
+        if not token.is_name or token.text not in _TEXT_COLUMN_NAMES:
+            continue
+        if i + 1 < len(tokens) and tokens[i + 1].is_punct(".", "("):
+            continue  # a qualifier, or a function of that name
+        qualified = i >= 2 and tokens[i - 1].is_punct(".") and tokens[i - 2].is_name
+        refs.append((tokens[i - 2].text if qualified else None, token.text))
+    return refs
+
+
+def _left_operand(tokens: Sequence[_Token], end: int) -> Sequence[_Token]:
+    """The tokens of the expression that ends just before ``end``."""
+    depth = 0
+    start = end
+    while start > 0:
+        token = tokens[start - 1]
+        if token.is_punct(")"):
+            depth += 1
+        elif token.is_punct("("):
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and (token.is_word(*_OPERAND_ENDS) or token.is_punct(",")):
+            break
+        start -= 1
+    return tokens[start:end]
+
+
+def _call_arguments(tokens: Sequence[_Token], open_paren: int) -> Sequence[_Token]:
+    depth = 0
+    for i in range(open_paren, len(tokens)):
+        if tokens[i].is_punct("("):
+            depth += 1
+        elif tokens[i].is_punct(")"):
+            depth -= 1
+            if depth == 0:
+                return tokens[open_paren + 1 : i]
+    return tokens[open_paren + 1 :]
+
+
+@dataclass
+class _TextFilter:
+    refs: list[tuple[str | None, str]]  # the text columns it tests
+    wildcard: str | None  # what stands for "anything" in its pattern
+    literal: str | None  # the pattern, when the statement gives it as a string
+
+
+def _text_filters(tokens: Sequence[_Token]) -> list[_TextFilter]:
+    """Each LIKE, GLOB or instr() of the statement that tests a text column."""
+    filters: list[_TextFilter] = []
+    for i, token in enumerate(tokens):
+        following = tokens[i + 1] if i + 1 < len(tokens) else None
+        if token.is_word("like", "glob"):
+            if i and tokens[i - 1].is_word("not"):
+                # "Does not contain" has no full-text form: MATCH finds rows that have words.
+                continue
+            end = i
+            refs = _column_refs(_left_operand(tokens, end))
+            literal = following.text if following and following.kind == "string" else None
+            wildcard: str | None = "%" if token.text == "like" else "*"
+        elif token.is_word("instr") and following is not None and following.is_punct("("):
+            arguments = _call_arguments(tokens, i + 1)
+            refs = _column_refs(arguments)
+            literal = next((t.text for t in arguments if t.kind == "string"), None)
+            wildcard = None
+        else:
+            continue
+        if refs:
+            filters.append(_TextFilter(refs=refs, wildcard=wildcard, literal=literal))
+    return filters
+
+
+def _match_for(text_filter: _TextFilter) -> str:
+    """The FTS5 expression to suggest in place of a pattern: each part of it as a phrase."""
+    if text_filter.literal is None:
+        return _WORDS_PLACEHOLDER
+    literal = one_line(text_filter.literal, _NOTE_WORDS_CHARS + 1)
+    if len(literal) > _NOTE_WORDS_CHARS:
+        return _WORDS_PLACEHOLDER
+    parts = literal.split(text_filter.wildcard) if text_filter.wildcard else [literal]
+    phrases = [_fts_string(part.strip()) for part in parts if _has_token(part)]
+    return " ".join(phrases).replace("'", "''") if phrases else _WORDS_PLACEHOLDER
+
+
+def _needs_substring_match(text_filter: _TextFilter) -> bool:
+    """Whether the pattern has no word at all, such as `%->%`: the full-text index holds words.
+
+    A pattern with punctuation between words (`%rm -rf%`, `%design.md%`) is not such a case.
+    As a phrase the index finds it, and LIKE as a second condition keeps the exact text.
+    """
+    literal = text_filter.literal
+    if literal is None:
+        return False
+    parts = literal.split(text_filter.wildcard) if text_filter.wildcard else [literal]
+    written = [part for part in parts if part.strip()]
+    # Only wildcards (as in '%' || name || '%') means the pattern is built elsewhere.
+    return bool(written) and not any(_has_token(part) for part in written)
+
+
+def _base_tables(names: set[str]) -> set[str]:
+    """Tables, with each view replaced by the tables it reads."""
+    out: set[str] = set()
+    for name in names:
+        inner = _VIEW_ALIASES.get(name)
+        out |= {name} if inner is None else set().union(*inner.values())
+    return out
+
+
+def text_scan_note(conn: sqlite3.Connection, sql: str) -> str | None:
+    """The note for a statement that filters text with LIKE and reads a whole table for it.
+
+    Two things must hold. The statement tests a text column of events, turns or commands
+    with LIKE, GLOB or instr(), and uses neither MATCH nor the full-text table. And the
+    query plan scans that table: a filter that only looks at the rows of one session, found
+    through an index, is cheap and gets no note. Nothing here changes or runs the statement;
+    a statement that cannot be planned gets no note, and its own run reports the error.
+    """
+    if len(sql) > _NOTE_MAX_SQL_CHARS:
+        # Reading the statement is not bounded by the query's time limit, and a statement
+        # this long was not written by hand.
+        return None
+    tokens = _sql_tokens(sql)
+    if any(t.is_word("match") or (t.is_name and t.text == schema.FTS_TABLE) for t in tokens):
+        return None
+    filters = _text_filters(tokens)
+    if not filters:
+        return None
+    aliases = _table_aliases(tokens)
+    for name in [n for n in aliases if n in _VIEW_ALIASES]:
+        for alias, tables in _VIEW_ALIASES[name].items():
+            aliases.setdefault(alias, set()).update(tables)
+    in_statement = _base_tables(set().union(*aliases.values())) if aliases else set()
+    try:
+        plan = [str(row[-1]) for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
+    except (sqlite3.Error, sqlite3.Warning):
+        return None
+    scanned: set[str] = set()
+    for detail in plan:
+        row = _SCAN_ROW.match(detail)
+        if row is None or "VIRTUAL TABLE" in detail:
+            continue
+        for name in (row.group(2) or row.group(1), row.group(1)):
+            scanned |= _base_tables(aliases.get(name.lower(), {name.lower()}))
+    for text_filter in filters:
+        for qualifier, column in text_filter.refs:
+            # A qualifier that names no table here is a subquery or a WITH name: SQLite
+            # reads the tables under it, so every table of the statement may be meant.
+            named = aliases.get(qualifier) if qualifier is not None else None
+            tables = _base_tables(named) if named else in_statement
+            if any(column in _TEXT_COLUMNS.get(t, ()) and t in scanned for t in tables):
+                if _needs_substring_match(text_filter):
+                    continue
+                return TEXT_SCAN_NOTE.format(match=_match_for(text_filter))
+    return None
 
 
 _READ_ACTIONS = frozenset(
@@ -1127,7 +1581,14 @@ def run_query(reader: Reader, sql: str, *, limit: int = 200, timeout_s: float = 
     conn.set_authorizer(authorize)
     conn.set_progress_handler(progress, _PROGRESS_STEPS)
     usual_length = conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
+    notes: list[str] = []
     try:
+        # Planned under the same authorizer as the run, and before it, so the note is there
+        # also when the statement is stopped at the time limit.
+        note = text_scan_note(conn, sql)
+        if note is not None:
+            notes.append(note)
+        refused.clear()
         cursor = conn.execute(sql)
         columns = [d[0] for d in cursor.description or ()]
         rows: list[tuple[Any, ...]] = []
@@ -1154,8 +1615,13 @@ def run_query(reader: Reader, sql: str, *, limit: int = 200, timeout_s: float = 
             ) from e
         if timed_out:
             raise QueryRefused(
-                f"The query ran longer than {timeout_s:g} s and was stopped. "
-                "Add a filter or a LIMIT."
+                "\n".join(
+                    [
+                        f"The query ran longer than {timeout_s:g} s and was stopped. "
+                        "Add a filter or a LIMIT.",
+                        *notes,
+                    ]
+                )
             ) from e
         if refused:
             raise QueryRefused(
@@ -1166,7 +1632,13 @@ def run_query(reader: Reader, sql: str, *, limit: int = 200, timeout_s: float = 
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, usual_length)
         conn.set_authorizer(None)
         conn.set_progress_handler(None, 0)
-    return QueryResult(columns=columns, rows=rows[:limit], truncated=len(rows) > limit, limit=limit)
+    return QueryResult(
+        columns=columns,
+        rows=rows[:limit],
+        truncated=len(rows) > limit,
+        limit=limit,
+        notes=notes,
+    )
 
 
 # --- brief -------------------------------------------------------------------------------
@@ -1292,7 +1764,7 @@ def brief(
     edits_from = (
         "FROM file_touches f JOIN sessions s ON s.source = f.source "
         f"AND s.session_id = f.session_id WHERE {in_project} "
-        "AND f.op IN ('edit', 'write') AND f.ts >= ?"
+        "AND f.op IN ('edit', 'write') AND f.ok IS NOT 0 AND f.via != 'git' AND f.ts >= ?"
     )
     for r in conn.execute(
         "SELECT f.path, count(*) AS n_edits, "

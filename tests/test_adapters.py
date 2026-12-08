@@ -17,13 +17,18 @@ from builders import (
     claude_agent_name,
     claude_api_request,
     claude_assistant,
+    claude_bash_edit_diff,
     claude_image,
+    claude_pr_link,
     claude_record,
+    claude_slash_command,
+    claude_subagent_path,
     claude_text,
     claude_thinking,
     claude_tool_result,
     claude_tool_use,
     claude_user,
+    codex_agent_message,
     codex_command,
     codex_event,
     codex_file_change,
@@ -53,6 +58,8 @@ from cocomem.model import RawBlock, RawSession
 from cocomem.paths import Paths
 
 PARENT = CLAUDE_SESSION_ID
+SUBAGENT_REL = PurePath(claude_subagent_path(Path("root"), SUBAGENT_ID).relative_to("root"))
+REMINDER = "<system-reminder>\nThe task list is empty.\n</system-reminder>"
 
 
 def kinds(raw: RawSession) -> list[tuple[int, str]]:
@@ -61,6 +68,12 @@ def kinds(raw: RawSession) -> list[tuple[int, str]]:
 
 def blocks(raw: RawSession) -> list[RawBlock]:
     return [block for record in raw.records for block in record.blocks]
+
+
+def texts_by_record(raw: RawSession, n_records: int) -> list[list[tuple[str, str]]]:
+    """The (kind, text) of the blocks each of the first ``n_records`` lines gives."""
+    by_seq = {record.seq: record.blocks for record in raw.records}
+    return [[(b.kind, b.text) for b in by_seq.get(seq, [])] for seq in range(n_records)]
 
 
 # --- fixtures ----------------------------------------------------------------------------
@@ -176,6 +189,7 @@ def test_claude_code_subagent_identity() -> None:
     assert raw.session_id == f"{SUBAGENT_ID}.{PARENT}"
     assert raw.parent_session_id == PARENT
     assert raw.agent_name == "caller-finder"
+    assert raw.started_by == "agent"
     # User text is the brief a parent agent gave, not something the user typed.
     assert kinds(raw) == [(0, "task"), (2, "tool_call"), (3, "tool_result"), (4, "answer")]
     assert "prompt" not in {kind for _, kind in kinds(raw)}
@@ -194,6 +208,7 @@ def test_claude_code_main_session_fields() -> None:
     assert raw.branch == "main"
     assert raw.model == "claude-test-1"
     assert raw.title == "Retry flake fix"  # the custom title, though an AI title came later
+    assert raw.started_by == "user"
     assert raw.repo_url is None
     assert raw.n_records == 28
     assert raw.n_unknown_records == 1
@@ -208,10 +223,15 @@ def test_claude_code_user_record_kinds_use_the_first_rule_that_applies() -> None
         claude_user("Written by the harness.", isMeta=True),
         claude_user("A task finished.", origin="task-notification"),
         claude_user("From a peer agent.", origin="peer"),
+        claude_user("From a peer agent, through the harness.", origin="peer", isMeta=True),
+        claude_user("Sent by the harness.", origin=None, promptSource="system"),
+        claude_user("Looks typed, but the record says otherwise.", promptSource="system"),
+        claude_user(f"{REMINDER}\nNot split: the record decides.", isMeta=True),
         claude_user("<system-reminder>be careful</system-reminder>"),
         claude_user("[Request interrupted by user]"),
         claude_user("  \n<local-command-stdout>ok</local-command-stdout>"),
         claude_user("A summary that is also meta.", isCompactSummary=True, isMeta=True),
+        claude_user("A summary from a peer.", isCompactSummary=True, origin="peer"),
         claude_user("   "),  # nothing to store
     ]
     raw = parse_session("claude-code", records)
@@ -221,12 +241,224 @@ def test_claude_code_user_record_kinds_use_the_first_rule_that_applies() -> None
         "summary",
         "injected",
         "injected",
+        "agent_message",
+        "agent_message",
+        "injected",
+        "injected",
         "injected",
         "injected",
         "injected",
         "injected",
         "summary",
+        "summary",
     ]
+
+
+def test_claude_code_harness_text_before_the_prompt_is_split_off() -> None:
+    opened = "<ide_opened_file>The user opened src/a.py in the IDE.</ide_opened_file>"
+    notification = '<task-notification id="7">\nThe build finished.\n</task-notification>'
+    first, second = "[Referenced session: 1f2e — Retry flake]", "[Referenced session: 9a8b]\nmain"
+    stdout = "<local-command-stdout>Total cost: 0.12</local-command-stdout>"
+    cases: list[tuple[str, list[tuple[str, str]]]] = [
+        # Wrappers at the start are one injected block; the rest is what the user typed.
+        (f"{REMINDER}\n\nFix the parser.", [("injected", REMINDER), ("prompt", "Fix the parser.")]),
+        (
+            f"{REMINDER}\n{opened}\n  {notification}Fix it.",
+            [("injected", f"{REMINDER}\n{opened}\n  {notification}"), ("prompt", "Fix it.")],
+        ),
+        (
+            f"{first}\n\nContinue that work.",
+            [("injected", first), ("prompt", "Continue that work.")],
+        ),
+        (
+            f"{first}\n\n{second}\n \n{REMINDER}\nGo on.\n\nAnd test it.",
+            [
+                ("injected", f"{first}\n\n{second}\n \n{REMINDER}"),
+                ("prompt", "Go on.\n\nAnd test it."),
+            ],
+        ),
+        # Wrappers alone give no prompt.
+        (REMINDER, [("injected", REMINDER)]),
+        (f"\n{REMINDER}\n{stdout}\n", [("injected", f"{REMINDER}\n{stdout}")]),
+        (
+            f"{first}\nno blank line ends the header",
+            # The header's first line only: the text under it is not lost with it.
+            [("injected", first), ("prompt", "no blank line ends the header")],
+        ),
+        # What follows the wrappers may be a message from another session, or a harness note.
+        (
+            f"{REMINDER}\n[Message from session: 1f2e]\nThe build is green.",
+            [
+                ("injected", REMINDER),
+                ("agent_message", "[Message from session: 1f2e]\nThe build is green."),
+            ],
+        ),
+        (
+            "[Message from session: 1f2e] Done.",
+            [("agent_message", "[Message from session: 1f2e] Done.")],
+        ),
+        (
+            f"{REMINDER}[Request interrupted by user for tool use]",
+            [("injected", REMINDER), ("injected", "[Request interrupted by user for tool use]")],
+        ),
+        # A tag or a bracket the harness is not known to write is the user's text.
+        ("<div>center this</div> please", [("prompt", "<div>center this</div> please")]),
+        ("<system-reminder>never closed", [("prompt", "<system-reminder>never closed")]),
+        (
+            "<system-reminders>x</system-reminders>",
+            [("prompt", "<system-reminders>x</system-reminders>")],
+        ),
+        ("[Image: shot.png] what is this?", [("prompt", "[Image: shot.png] what is this?")]),
+        (
+            "[SYSTEM NOTIFICATION] not a known note",
+            [("prompt", "[SYSTEM NOTIFICATION] not a known note")],
+        ),
+        # A wrapper that is not at the start is part of the text.
+        (f"Explain this:\n{REMINDER}", [("prompt", f"Explain this:\n{REMINDER}")]),
+        (
+            f"{REMINDER}\n<b>bold</b>\n{opened}",
+            [("injected", REMINDER), ("prompt", f"<b>bold</b>\n{opened}")],
+        ),
+    ]
+    records = [claude_user(text) for text, _ in cases]
+    raw = parse_session("claude-code", records)
+    assert texts_by_record(raw, len(cases)) == [expected for _, expected in cases]
+
+    # In a subagent transcript, what remains is the task.
+    raw = parse_session(
+        "claude-code", [claude_user(text, agent_id=SUBAGENT_ID) for text, _ in cases], SUBAGENT_REL
+    )
+    assert texts_by_record(raw, len(cases)) == [
+        [("task" if kind == "prompt" else kind, text) for kind, text in expected]
+        for _, expected in cases
+    ]
+
+    # A record with several text blocks: each text is split by itself.
+    raw = parse_session("claude-code", [claude_user([f"{REMINDER}\nOne.", REMINDER, "Two."])])
+    assert texts_by_record(raw, 1) == [
+        [("injected", REMINDER), ("prompt", "One."), ("injected", REMINDER), ("prompt", "Two.")]
+    ]
+
+
+def test_claude_code_slash_command_is_a_prompt() -> None:
+    stdout = "<local-command-stdout>Total cost: 0.12</local-command-stdout>"
+    cases: list[tuple[str, list[tuple[str, str]]]] = [
+        (claude_slash_command("land-changes"), [("prompt", "/land-changes")]),
+        (claude_slash_command("review-pr", "12"), [("prompt", "/review-pr 12")]),
+        (claude_slash_command("compact", ""), [("prompt", "/compact")]),
+        # The tags in another order, with white space around the values.
+        (
+            "<command-message>review-pr</command-message>\n<command-args> 12 --strict\n"
+            "</command-args>\n<command-name> /review-pr </command-name>\n",
+            [("prompt", "/review-pr 12 --strict")],
+        ),
+        # Other wrappers in the same text stay harness text.
+        (
+            f"{REMINDER}\n{claude_slash_command('cost')}\n{stdout}",
+            [("injected", f"{REMINDER}\n{stdout}"), ("prompt", "/cost")],
+        ),
+        # With text after the wrappers, that text is the prompt.
+        (
+            f"{claude_slash_command('review-pr', '12')}\nAlso check the tests.",
+            [
+                ("injected", claude_slash_command("review-pr", "12")),
+                ("prompt", "Also check the tests."),
+            ],
+        ),
+        # No command name: only wrappers.
+        (
+            "<command-message>compact</command-message>",
+            [("injected", "<command-message>compact</command-message>")],
+        ),
+        ("<command-name> </command-name>", [("injected", "<command-name> </command-name>")]),
+    ]
+    raw = parse_session("claude-code", [claude_user(text, origin=None) for text, _ in cases])
+    assert texts_by_record(raw, len(cases)) == [expected for _, expected in cases]
+
+    # A command the harness ran is not one the user typed.
+    raw = parse_session("claude-code", [claude_user(claude_slash_command("compact"), isMeta=True)])
+    assert [kind for _, kind in kinds(raw)] == ["injected"]
+
+
+def test_claude_code_started_by() -> None:
+    def started_by(records: list[Record], rel_path: PurePath | None = None) -> str | None:
+        return parse_session("claude-code", records, rel_path).started_by
+
+    wrapper_only = claude_user(REMINDER)
+    peer = claude_user("From a peer agent.", origin="peer")
+    typed = claude_user("Typed by the user.")
+    unsaid = claude_user("Sent through the SDK.", origin=None)
+
+    assert started_by([typed]) == "user"
+    assert started_by([claude_user("Typed.", origin=None, promptSource="typed")]) == "user"
+    assert started_by([claude_user(claude_slash_command("review-pr", "12"))]) == "user"
+    assert started_by([unsaid]) is None
+    assert started_by([claude_user("From a script.", origin=None, promptSource="sdk")]) is None
+    # Only the first record that gives a prompt counts.
+    assert started_by([wrapper_only, peer, claude_assistant("Hello."), typed, unsaid]) == "user"
+    assert started_by([wrapper_only, unsaid, typed]) is None
+    assert started_by([wrapper_only, peer, claude_assistant("No prompt at all.")]) is None
+    assert started_by([]) is None
+    # A subagent transcript is started by an agent, whatever its records say.
+    in_subagent = claude_user("Typed.", agent_id=SUBAGENT_ID, promptSource="typed")
+    assert started_by([in_subagent], SUBAGENT_REL) == "agent"
+    assert started_by([], SUBAGENT_REL) == "agent"
+
+
+def test_claude_code_shell_changes_come_from_the_bash_edit_diff() -> None:
+    both = claude_bash_edit_diff(["/repo/a.py", "src/b.py"], ["src/b.py", "/repo/c.py"])
+    only_changed = claude_bash_edit_diff([], ["/repo/d.py"])
+    two_results = claude_tool_result("t5", "first", bash_edit_diff=only_changed)
+    two_results["message"]["content"].append(
+        {"type": "tool_result", "tool_use_id": "t6", "content": "second"}
+    )
+    wrong_types = claude_tool_result("t7", "ok")
+    wrong_types["toolUseResult"]["bashEditDiff"] = {
+        "files": [{"filePath": 5}, "x", {"filePath": ""}],
+        "changedFiles": "all",
+    }
+    not_an_object = claude_tool_result("t8", "ok")
+    not_an_object["toolUseResult"] = "Error: the command failed"
+    records = [
+        claude_tool_result("t1", "sed ran", bash_edit_diff=both),
+        claude_tool_result("t2", "ok", bash_edit_diff=only_changed),
+        claude_tool_result("t3", "no diff"),
+        claude_tool_result("t4", "nothing changed", bash_edit_diff=claude_bash_edit_diff([])),
+        two_results,
+        wrong_types,
+        not_an_object,
+    ]
+    got = blocks(parse_session("claude-code", records))
+    assert [(b.tool_call_id, b.shell_changes) for b in got] == [
+        ("t1", [("/repo/a.py", "edit"), ("src/b.py", "edit"), ("/repo/c.py", "edit")]),
+        ("t2", [("/repo/d.py", "edit")]),
+        ("t3", None),
+        ("t4", None),
+        ("t5", [("/repo/d.py", "edit")]),
+        ("t6", None),
+        ("t7", None),
+        ("t8", None),
+    ]
+
+
+def test_claude_code_repeated_pr_link_gives_one_block() -> None:
+    records = [
+        claude_pr_link("acme/widgets", 42),
+        claude_user("Open the next one."),
+        claude_pr_link("acme/widgets", 42),
+        claude_pr_link("acme/widgets", 43),
+        claude_pr_link("acme/widgets", 42),
+        claude_pr_link("acme/other", 42),
+        claude_pr_link("acme/widgets", 43),
+    ]
+    raw = parse_session("claude-code", records)
+    assert [(seq, b.kind, b.link) for seq, b in _numbered(raw)] == [
+        (0, "link", ("pr", "acme/widgets#42")),
+        (1, "prompt", None),
+        (3, "link", ("pr", "acme/widgets#43")),
+        (5, "link", ("pr", "acme/other#42")),
+    ]
+    assert raw.n_unknown_records == 0
 
 
 def test_claude_code_api_requests_are_skipped_and_known() -> None:
@@ -657,6 +889,7 @@ def test_codex_session_fields_plain_and_compressed() -> None:
     assert raw.branch == "main"
     assert raw.repo_url == "https://github.com/acme/parser.git"
     assert raw.model == "gpt-test-1"
+    assert raw.started_by == "user"
     assert raw.n_records == 16
     assert raw.n_bad_lines == 1  # the bare number
     assert raw.n_unknown_records == 0
@@ -683,6 +916,7 @@ def test_codex_messages_and_reasoning() -> None:
         codex_message("developer", "Harness instructions."),
         codex_message("user", ["<environment_context>ctx</environment_context>", "Typed text."]),
         codex_message("user", "[external note]"),
+        codex_message("user", "<details>not a harness tag</details>"),
         codex_message("system", "Another role."),
         codex_reasoning(),  # an empty summary gives nothing
         codex_reasoning("First thought.", "Second thought."),
@@ -692,11 +926,92 @@ def test_codex_messages_and_reasoning() -> None:
     assert [(seq, b.kind, b.text) for seq, b in _numbered(raw)] == [
         (2, "injected", "<environment_context>ctx</environment_context>"),
         (2, "prompt", "Typed text."),
-        (3, "injected", "[external note]"),
-        (6, "thinking", "First thought."),
-        (6, "thinking", "Second thought."),
-        (7, "answer", "The answer."),
+        (3, "prompt", "[external note]"),
+        (4, "prompt", "<details>not a harness tag</details>"),
+        (7, "thinking", "First thought."),
+        (7, "thinking", "Second thought."),
+        (8, "answer", "The answer."),
     ]
+    assert raw.n_unknown_records == 0
+
+
+def test_codex_harness_text_before_the_prompt_is_split_off() -> None:
+    context = "<environment_context>\n<cwd>/repo</cwd>\n</environment_context>"
+    skill = '<skill name="review">\nHow to review.\n</skill>'
+    header = "[Referenced session: 1f2e — Lexer fix]"
+    cases: list[tuple[str, list[tuple[str, str]]]] = [
+        (context, [("injected", context)]),
+        (
+            f"{context}\n{skill}\n\nFix the lexer.",
+            [("injected", f"{context}\n{skill}"), ("prompt", "Fix the lexer.")],
+        ),
+        (f"{header}\n\nGo on with it.", [("injected", header), ("prompt", "Go on with it.")]),
+        (
+            "[Message from session: 1f2e] Done.",
+            [("agent_message", "[Message from session: 1f2e] Done.")],
+        ),
+        (
+            "<turn_aborted>The user stopped the turn.</turn_aborted>",
+            [("injected", "<turn_aborted>The user stopped the turn.</turn_aborted>")],
+        ),
+        (
+            "<subagent_notification>{}</subagent_notification>",
+            [("injected", "<subagent_notification>{}</subagent_notification>")],
+        ),
+        (
+            "<recommended_plugins>a</recommended_plugins><guardian_tool_descriptions>b</guardian_tool_descriptions><user_instructions>c</user_instructions>Go.",
+            [
+                (
+                    "injected",
+                    "<recommended_plugins>a</recommended_plugins><guardian_tool_descriptions>b</guardian_tool_descriptions><user_instructions>c</user_instructions>",
+                ),
+                ("prompt", "Go."),
+            ],
+        ),
+        # A Claude Code wrapper is not one Codex writes.
+        (
+            "<system-reminder>x</system-reminder> hi",
+            [("prompt", "<system-reminder>x</system-reminder> hi")],
+        ),
+        ("<environment_context>never closed", [("prompt", "<environment_context>never closed")]),
+    ]
+    records: list[Record | str] = [codex_message("user", text) for text, _ in cases]
+    raw = parse_session("codex", records)
+    assert texts_by_record(raw, len(cases)) == [expected for _, expected in cases]
+
+    # In a thread another agent started, what remains is the task.
+    raw = parse_session("codex", [codex_session_meta(thread_source="subagent"), *records])
+    assert texts_by_record(raw, len(cases) + 1)[1:] == [
+        [("task" if kind == "prompt" else kind, text) for kind, text in expected]
+        for _, expected in cases
+    ]
+
+
+def test_codex_agent_messages() -> None:
+    wrong_types = codex_response_item(
+        "agent_message",
+        author=5,
+        recipient=["b"],
+        content=[7, {"type": "input_text", "text": 3}, {"type": "input_text", "text": "Kept."}],
+    )
+    records = [
+        codex_session_meta(),
+        codex_agent_message("scout", "lead", "The parser tests pass."),
+        codex_agent_message(
+            "lead", "scout", ["Check the lexer too.", "Then report."], encrypted=True
+        ),
+        codex_agent_message("scout", "lead", [], encrypted=True),  # nothing visible
+        codex_agent_message("scout", "lead", "   "),
+        codex_response_item("agent_message", author="a", recipient="b", content="not a list"),
+        wrong_types,
+    ]
+    raw = parse_session("codex", records)
+    assert [(seq, b.kind, b.text) for seq, b in _numbered(raw)] == [
+        (1, "agent_message", "from scout to lead\nThe parser tests pass."),
+        (2, "agent_message", "from lead to scout\nCheck the lexer too.\nThen report."),
+        (6, "agent_message", "from unknown to unknown\nKept."),
+    ]
+    assert "ZW5jcnlwdGVk" not in str(raw.records)
     assert raw.n_unknown_records == 0
 
 
@@ -755,11 +1070,32 @@ def test_codex_completion_items() -> None:
     assert got[3].changes == [
         ("/repo/new.rs", "write"),
         ("/repo/old.rs", "edit"),
-        ("/repo/gone.rs", "edit"),
+        ("/repo/gone.rs", "delete"),
     ]
+    assert [b.ok for b in got] == [None, None, None, True]
     # Completion items carry no call id, so nothing pairs them with a tool call.
     assert all(b.tool_call_id is None and b.tool is None for b in got)
     assert raw.n_unknown_records == 0
+
+
+def test_codex_file_change_status_and_types() -> None:
+    no_status = codex_file_change({"/repo/a.rs": "update"})
+    del no_status["payload"]["item"]["status"]
+    records = [
+        codex_file_change({"/repo/a.rs": "update"}),
+        codex_file_change({"/repo/a.rs": "delete"}, status="failed"),
+        codex_file_change({"/repo/a.rs": "add"}, status="declined"),
+        codex_file_change({"/repo/a.rs": "rename"}),  # a type not seen: a change of the file
+        no_status,
+    ]
+    got = blocks(parse_session("codex", records))
+    assert [(b.changes, b.ok) for b in got] == [
+        ([("/repo/a.rs", "edit")], True),
+        ([("/repo/a.rs", "delete")], False),
+        ([("/repo/a.rs", "write")], False),
+        ([("/repo/a.rs", "edit")], True),
+        ([("/repo/a.rs", "edit")], None),
+    ]
 
 
 def test_codex_known_and_unknown_types() -> None:
@@ -795,7 +1131,29 @@ def test_codex_thread_started_by_another_agent() -> None:
     raw = parse_session("codex", records)
     assert raw.parent_session_id == parent
     assert raw.agent_name == "scout"
+    assert raw.started_by == "agent"
     assert kinds(raw) == [(1, "task"), (2, "answer")]
+
+
+def test_codex_started_by() -> None:
+    parent = "0199ffff-0000-7000-8000-000000000000"
+    cases: list[tuple[dict[str, str], str | None, str]] = [
+        ({"thread_source": "user"}, "user", "prompt"),
+        ({"parent_thread_id": parent}, "agent", "task"),
+        ({"thread_source": "subagent"}, "agent", "task"),
+        ({"thread_source": "guardian_review"}, "agent", "task"),
+        ({"thread_source": "subagent", "parent_thread_id": parent}, "agent", "task"),
+        ({"thread_source": "user", "parent_thread_id": parent}, "user", "prompt"),
+        ({}, None, "prompt"),  # an older header
+        ({"thread_source": "something-new"}, None, "prompt"),
+    ]
+    for fields, started_by, kind in cases:
+        records = [codex_session_meta(**fields), codex_message("user", "Survey the tests.")]
+        raw = parse_session("codex", records)
+        assert (raw.started_by, kinds(raw)) == (started_by, [(1, kind)]), fields
+        assert session_rows("codex", records).session.started_by == started_by, fields
+    # A file with no header does not say.
+    assert parse_session("codex", [codex_message("user", "Hello.")]).started_by is None
 
 
 def test_parse_rejects_a_path_that_is_not_a_session() -> None:

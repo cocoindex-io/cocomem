@@ -25,6 +25,7 @@ KIND_SUMMARY = "summary"
 KIND_COMMAND = "command"
 KIND_FILE_CHANGE = "file_change"
 KIND_LINK = "link"
+KIND_AGENT_MESSAGE = "agent_message"
 
 EVENT_KINDS: dict[str, str] = {
     KIND_PROMPT: "Text the user typed, in a main session",
@@ -40,11 +41,20 @@ EVENT_KINDS: dict[str, str] = {
     "is_error is set when it failed",
     KIND_FILE_CHANGE: "A file change the log records, apart from any tool call (Codex)",
     KIND_LINK: "A pull-request link the log records by itself",
+    KIND_AGENT_MESSAGE: "Text sent by another agent or another session, not typed by the user",
 }
 
 OP_READ = "read"
 OP_EDIT = "edit"
 OP_WRITE = "write"
+OP_DELETE = "delete"
+
+VIA_TOOL = "tool"
+VIA_SHELL = "shell"
+VIA_GIT = "git"
+
+STARTED_BY_USER = "user"
+STARTED_BY_AGENT = "agent"
 
 LINK_PR = "pr"
 LINK_COMMIT = "commit"
@@ -66,6 +76,10 @@ class SessionRow:
     agent: str = col("'claude-code' or 'codex'")
     parent_session_id: str | None = col("Set for a subagent transcript")
     agent_name: str | None = col("Name the agent recorded for itself, when present")
+    started_by: str | None = col(
+        "'user' when a person typed its first prompt, 'agent' when another agent or session "
+        "started it; NULL when the log does not say"
+    )
     project_id: str = col("'host/owner/repo', or 'path:/abs/root' when there is no remote")
     project_name: str = col("Last component of the project id")
     cwd: str | None = col("Working directory of the session")
@@ -97,6 +111,8 @@ class EventRow:
     text: str = col("Text of the event, redacted and capped")
     truncated: int = col("1 when text was cut by the cap")
     is_error: int = col("1 for a failed tool result or command")
+    call_seq: int | None = col("On a tool_result: seq of the tool_call it answers")
+    call_block: int | None = col("On a tool_result: block of the tool_call it answers")
 
 
 @dataclass
@@ -111,7 +127,10 @@ class TurnRow:
     prompt: str = col("The prompt or task text that started the turn, redacted and capped")
     answer: str | None = col("Last assistant text of the turn")
     n_tool_calls: int = col("tool_call events in the turn")
-    n_files_edited: int = col("Distinct files edited or written in the turn")
+    n_files_edited: int = col(
+        "Distinct files edited, written or deleted in the turn; not files a git command "
+        "changed, and not refused edits"
+    )
 
 
 @dataclass
@@ -124,7 +143,13 @@ class FileTouchRow:
     turn: int | None = col("Turn number")
     ts: str | None = col("Time of the event")
     path: str = col("Path relative to the checkout root when the file is under it, else absolute")
-    op: str = col("'read', 'edit' or 'write'")
+    op: str = col("'read', 'edit', 'write' or 'delete'")
+    ok: int | None = col("1 the change was applied, 0 it failed, NULL when no result was recorded")
+    via: str = col(
+        "'tool' for a file tool; 'shell' for a change a shell command made, recorded only "
+        "when the agent's log reports it; 'git' for files a git command changed on disk "
+        "(checkout, pull, merge, rebase, reset, stash): nobody edited those"
+    )
 
 
 @dataclass
@@ -177,6 +202,9 @@ class RawBlock:
     is_error: bool = False
     changes: list[tuple[str, str]] | None = None  # for file_change: (absolute path, op)
     link: tuple[str, str] | None = None  # for link: (kind, ref)
+    # On a tool_result: files the log says the shell command changed, as (absolute path, op).
+    shell_changes: list[tuple[str, str]] | None = None
+    ok: bool | None = None  # for file_change: whether the log says it was applied
 
 
 @dataclass
@@ -193,6 +221,7 @@ class RawSession:
     session_id: str
     parent_session_id: str | None = None
     agent_name: str | None = None
+    started_by: str | None = None
     cwd: str | None = None
     branch: str | None = None
     repo_url: str | None = None  # when the log records it (Codex)

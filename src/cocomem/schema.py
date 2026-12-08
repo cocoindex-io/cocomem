@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import shutil
 import sqlite3
+import textwrap
 import types
 import typing
 import uuid
@@ -20,7 +21,7 @@ from typing import Any
 from cocomem import model
 from cocomem.paths import Paths, secure_file, write_private
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 FTS_TABLE = "events_fts"
 FTS_TOKENIZE = "unicode61 remove_diacritics 2 tokenchars '_'"
@@ -81,6 +82,7 @@ INDEXES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("sessions", ("parent_session_id",)),
     ("events", ("source", "session_id", "turn")),
     ("events", ("kind", "ts")),
+    ("events", ("source", "session_id", "call_seq")),
     ("file_touches", ("path",)),
     ("file_touches", ("abs_path",)),
     ("commands", ("program",)),
@@ -98,44 +100,116 @@ VIEWS: dict[str, tuple[str, str]] = {
         "max(last_event_at) AS last_event_at FROM sessions GROUP BY project_id",
         "One row per project, from sessions.",
     ),
+    "event_details": (
+        "SELECT e.rowid AS event_rowid, e.source, e.session_id, e.seq, e.block, e.turn, e.ts, "
+        "e.kind, e.tool, e.text, e.truncated, e.is_error, e.call_seq, e.call_block, "
+        "s.agent, s.project_id, s.project_name, s.title AS session_title, "
+        "s.parent_session_id, s.branch "
+        "FROM events e JOIN sessions s ON s.source = e.source AND s.session_id = e.session_id",
+        "events with the project and session of each event. "
+        "Join full-text hits with event_details.event_rowid = events_fts.rowid.",
+    ),
 }
 
+# Every example runs as it is, also on an empty store. Where a session is selected by a
+# prefix of its id, the statement starts from ``sessions``, which is small, or from the
+# full-text index: ``events`` has no index that starts with ``session_id``.
 EXAMPLE_QUERIES: tuple[tuple[str, str], ...] = (
     (
-        "Sessions of one project, newest first",
-        "SELECT session_id, last_event_at, title FROM sessions "
-        "WHERE project_name = 'cocoindex' AND parent_session_id IS NULL "
-        "ORDER BY last_event_at DESC LIMIT 20",
+        "The latest thing the user said about a topic, in any project",
+        "SELECT d.session_id, d.seq, d.ts, d.project_name, substr(d.text, 1, 300) AS said "
+        "FROM events_fts JOIN event_details d ON d.event_rowid = events_fts.rowid "
+        "WHERE events_fts MATCH '\"merge queue\"' AND d.kind = 'prompt' "
+        "ORDER BY d.ts DESC LIMIT 5",
     ),
     (
-        "What the user asked in one session",
-        "SELECT turn, started_at, substr(prompt, 1, 200) AS prompt FROM turns "
-        "WHERE session_id LIKE '3f9a1c2b%' ORDER BY turn",
+        "An exact count: events of one project that mention a word, since a date",
+        "SELECT count(*) AS n FROM events_fts "
+        "JOIN event_details d ON d.event_rowid = events_fts.rowid "
+        "WHERE events_fts MATCH 'flaky' AND d.project_name = 'cocoindex' "
+        "AND d.ts >= '2026-11-01'",
+    ),
+    (
+        "Text inside one session and a range of its records",
+        "SELECT e.seq, e.kind, substr(e.text, 1, 200) AS text "
+        "FROM events_fts JOIN events e ON e.rowid = events_fts.rowid "
+        "WHERE events_fts MATCH 'timeout' AND e.session_id LIKE '3f9a1c2b%' "
+        "AND e.seq BETWEEN 100 AND 400 ORDER BY e.seq",
+    ),
+    (
+        "Did it happen in this range? Count the rows: here, runs of pytest and how many failed",
+        "SELECT count(*) AS runs, count(*) FILTER (WHERE c.ok = 0) AS failed "
+        "FROM sessions s JOIN commands c ON c.source = s.source AND c.session_id = s.session_id "
+        "WHERE s.session_id LIKE '3f9a1c2b%' AND c.seq BETWEEN 100 AND 400 "
+        "AND c.program = 'pytest'",
+    ),
+    (
+        "What a command printed: the tool result that answers its tool call",
+        "SELECT c.session_id, c.seq, c.command, c.ok, substr(r.text, 1, 400) AS output "
+        "FROM commands c JOIN events r ON r.source = c.source AND r.session_id = c.session_id "
+        "AND r.call_seq = c.seq AND r.call_block = c.block "
+        "WHERE c.program = 'pytest' AND c.ok = 0 ORDER BY c.ts DESC LIMIT 5",
     ),
     (
         "Which sessions edited a file, and the prompt behind each edit",
-        "SELECT f.session_id, f.ts, substr(t.prompt, 1, 160) AS prompt FROM file_touches f "
+        "SELECT f.session_id, f.seq, f.ts, substr(t.prompt, 1, 160) AS prompt "
+        "FROM file_touches f "
         "JOIN turns t ON t.source = f.source AND t.session_id = f.session_id AND t.turn = f.turn "
-        "WHERE f.path = 'src/app.py' AND f.op IN ('edit', 'write') ORDER BY f.ts DESC",
+        "WHERE f.path = 'src/app.py' AND f.op IN ('edit', 'write') ORDER BY f.ts DESC LIMIT 20",
     ),
     (
-        "Commands that failed most often",
-        "SELECT program, count(*) AS failures FROM commands WHERE ok = 0 "
-        "GROUP BY program ORDER BY failures DESC LIMIT 10",
+        "Edits of a file that no read of it came before, in the same session",
+        "SELECT w.session_id, w.seq, w.ts, w.op, w.via FROM file_touches w "
+        "WHERE w.path = 'src/app.py' AND w.op IN ('edit', 'write') AND NOT EXISTS ("
+        "SELECT 1 FROM file_touches r WHERE r.source = w.source "
+        "AND r.session_id = w.session_id AND r.abs_path = w.abs_path AND r.op = 'read' "
+        "AND r.seq < w.seq) ORDER BY w.ts DESC LIMIT 20",
     ),
     (
         "The session behind a pull request",
-        "SELECT l.session_id, s.title FROM links l JOIN sessions s "
+        "SELECT l.session_id, l.seq, s.title FROM links l JOIN sessions s "
         "ON s.source = l.source AND s.session_id = l.session_id "
         "WHERE l.kind = 'pr' AND l.ref = 'owner/repo#123'",
     ),
-    (
-        "Full-text search with your own filters",
-        "SELECT e.session_id, e.seq, e.kind, snippet(events_fts, 0, '[', ']', '…', 16) AS hit "
-        "FROM events_fts JOIN events e ON e.rowid = events_fts.rowid "
-        "WHERE events_fts MATCH '\"merge queue\"' AND e.kind = 'prompt' "
-        "ORDER BY bm25(events_fts) LIMIT 10",
-    ),
+)
+
+# What an agent has to know before it writes SQL. Shown near the top of ``describe``.
+HOW_TO_QUERY = f"""\
+  - events has no project column. For the project or the session title of an event, read
+    the view event_details (events joined with sessions).
+  - To match text, join the full-text index:
+      FROM {FTS_TABLE} JOIN events e ON e.rowid = {FTS_TABLE}.rowid
+      WHERE {FTS_TABLE} MATCH '"merge queue"'
+    or, with the view:
+      FROM {FTS_TABLE} JOIN event_details d ON d.event_rowid = {FTS_TABLE}.rowid
+      WHERE {FTS_TABLE} MATCH 'flaky'
+    MATCH finds whole words. A phrase goes in double quotes; 'retr*' matches a prefix.
+    MATCH ignores punctuation and case: '"rm -rf"' also finds "rm, rf". When the exact text
+    matters, keep MATCH and add text LIKE '%rm -rf%' as a second condition: the index
+    narrows the rows and LIKE checks them.
+  - text LIKE '%...%' alone reads every event. It is only needed for a pattern that starts
+    or ends inside a word.
+  - A session id can be matched by a prefix: session_id LIKE '7bc80254%'.
+  - Times are ISO 8601 strings in UTC, so ts >= '2026-12-01' works. Booleans are 0 or 1.
+  - An address is <session id prefix>:<seq>. Read it with: cocomem read <address>"""
+
+# What the store does not hold. Stated plainly, so that a missing row is not read as proof.
+LIMITS: tuple[str, ...] = (
+    "file_touches has the edits made with the agent's file tools, and edits made through "
+    "the shell only when the agent's log reports them (via = 'shell'). A script or a "
+    "redirect that rewrites a file may be missing. To be sure, also search the commands of "
+    "that range for the path.",
+    "file_touches rows with via = 'git' are files that a git command changed on disk "
+    "(checkout, pull, merge, rebase). Leave them out when the question is who edited a file.",
+    "commands.ok is the exit status of the whole shell command. A failing program behind a "
+    "pipe (pytest ... | tail) is recorded as ok.",
+    "events.text is cut at 4,000 characters for tool calls and tool results, and at 16,000 "
+    "for the other kinds (truncated = 1). Text past the cut is not searchable; "
+    "cocomem read <address> --raw shows the whole record.",
+    "A message that came through an SDK may be recorded as a prompt although another "
+    "session sent it. sessions.started_by is NULL when the log does not say who started "
+    "the session.",
+    "Old Codex sessions record no commands.",
 )
 
 
@@ -360,6 +434,13 @@ def finish_store(paths: Paths, state: StoreState) -> None:
 
 def describe_text() -> str:
     lines: list[str] = ['cocomem store schema (SQLite). Query it with: cocomem query "<SQL>"', ""]
+    lines.append("HOW TO QUERY")
+    lines.extend(HOW_TO_QUERY.splitlines())
+    lines.append("")
+    lines.append("LIMITS")
+    for limit in LIMITS:
+        lines.extend(textwrap.wrap(limit, 96, initial_indent="  - ", subsequent_indent="    "))
+    lines.append("")
     for t in TABLES:
         lines.append(f"TABLE {t.name}  -- {t.doc}")
         lines.append(f"  primary key: ({', '.join(t.primary_key)})")
@@ -373,15 +454,14 @@ def describe_text() -> str:
         lines.append("")
     lines.append(
         f"FULL-TEXT {FTS_TABLE}  -- FTS5 over events.text. "
-        f"Join: events.rowid = {FTS_TABLE}.rowid. Use MATCH, bm25() and snippet()."
+        f"Join: events.rowid = {FTS_TABLE}.rowid, or event_details.event_rowid = "
+        f"{FTS_TABLE}.rowid. Use MATCH, bm25() and snippet()."
     )
     lines.append("")
     lines.append("EVENT KINDS (events.kind)")
+    width = max(len(kind) for kind in model.EVENT_KINDS)
     for kind, doc in model.EVENT_KINDS.items():
-        lines.append(f"  {kind:<12} {doc}")
-    lines.append("")
-    lines.append("Times are ISO 8601 strings in UTC. Booleans are 0 or 1.")
-    lines.append("An address is <session id prefix>:<seq>; read it with: cocomem read <address>")
+        lines.append(f"  {kind:<{width}} {doc}")
     lines.append("")
     lines.append("EXAMPLE QUERIES")
     for title, sql in EXAMPLE_QUERIES:

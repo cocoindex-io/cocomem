@@ -114,7 +114,7 @@ CocoIndex applies what is declared on a table target after the rows of that upda
 
 The SQL below shows the tables as the connector creates them.
 
-Times are ISO 8601 strings in UTC. Booleans are 0 or 1.
+Times are ISO 8601 strings in UTC, so they compare as strings; a time that the log writes with another offset is converted when it is read. Booleans are 0 or 1.
 
 ```sql
 CREATE TABLE sessions (
@@ -123,6 +123,7 @@ CREATE TABLE sessions (
   agent             TEXT NOT NULL,     -- 'claude-code' | 'codex'
   parent_session_id TEXT,              -- set for a subagent transcript
   agent_name        TEXT,              -- from the session's `agent-name` record, when present
+  started_by        TEXT,              -- 'user' | 'agent'; NULL when the log does not say
   project_id        TEXT NOT NULL,
   project_name      TEXT NOT NULL,
   cwd               TEXT,
@@ -154,6 +155,8 @@ CREATE TABLE events (
   text       TEXT NOT NULL,      -- capped and redacted
   truncated  INTEGER NOT NULL,
   is_error   INTEGER NOT NULL,
+  call_seq   INTEGER,            -- on a tool_result: seq of the tool_call it answers
+  call_block INTEGER,            -- on a tool_result: block of that tool_call
   PRIMARY KEY (source, session_id, seq, block)
 );
 
@@ -181,7 +184,9 @@ CREATE TABLE file_touches (
   ts         TEXT,
   path       TEXT NOT NULL,      -- relative to the checkout root when the file is under it, else absolute
   abs_path   TEXT NOT NULL,
-  op         TEXT NOT NULL,      -- 'read' | 'edit' | 'write'
+  op         TEXT NOT NULL,      -- 'read' | 'edit' | 'write' | 'delete'
+  ok         INTEGER,            -- 1 applied, 0 failed, NULL when no result was recorded
+  via        TEXT NOT NULL,      -- 'tool'; 'shell' for an edit a shell command made; 'git' for files a git command changed
   PRIMARY KEY (source, session_id, seq, block, abs_path)
 );
 
@@ -213,9 +218,11 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);   -- schema_versi
 
 Every primary key starts with `source`, so two sources can never declare the same row (section 6).
 
-Secondary indexes: `sessions(session_id)`, `events(source, session_id, turn)`, `events(kind, ts)`, `sessions(project_id, last_event_at)`, `sessions(parent_session_id)`, `file_touches(path)`, `file_touches(abs_path)`, `commands(program)`, `links(kind, ref)`.
+Secondary indexes: `sessions(session_id)`, `events(source, session_id, turn)`, `events(source, session_id, call_seq)`, `events(kind, ts)`, `sessions(project_id, last_event_at)`, `sessions(parent_session_id)`, `file_touches(path)`, `file_touches(abs_path)`, `commands(program)`, `links(kind, ref)`.
 
 `projects` is a view: `SELECT project_id, min(project_name) AS name, count(*) AS n_sessions, max(last_event_at) AS last_event_at FROM sessions GROUP BY project_id`. It is a view and not a table because a CocoIndex target row has one owning component, and many sessions share one project.
+
+`event_details` is a second view: every event with its session's `agent`, `project_id`, `project_name`, `session_title`, `parent_session_id` and `branch`, and `event_rowid` to join `events_fts.rowid`. It exists because agents writing SQL expect the project on the event.
 
 **Event kinds.** Every row of `turns`, `file_touches`, `commands` and `links` points at a record that has at least one event, so `read <session>:<seq>` always shows where a row came from.
 
@@ -231,7 +238,8 @@ Secondary indexes: `sessions(session_id)`, `events(source, session_id, turn)`, `
 | `summary` | A compaction summary |
 | `command` | A command that the log records as run, apart from any tool call (Codex). `text` is the command; `is_error` is set when it failed |
 | `file_change` | A file change that the log records, apart from any tool call (Codex). `text` lists each path with its operation |
-| `link` | A pull-request link that the log records by itself (Claude Code `pr-link`) |
+| `link` | A pull-request link that the log records by itself (Claude Code `pr-link`). Only the first record of each link gives an event |
+| `agent_message` | Text that another agent or another session sent. It starts no turn |
 
 **Full-text index.** `events_fts`, declared as:
 
@@ -320,13 +328,15 @@ class RawBlock:
 `normalize.py` turns a `RawSession` into rows. It is shared by all adapters:
 
 1. **Turns.** A record that has at least one `prompt` or `task` block starts a new turn. All blocks of that record, and of every later record until the next such record, belong to the turn. `turns.prompt` is the text of that record's `prompt` or `task` blocks, joined in order with a blank line. `turns.answer` is the last `answer` block of the turn. `sessions.n_prompts` counts these records in a main session.
-2. **Tool pairing.** A `tool_result` takes its `tool` name from the `tool_call` with the same call id.
-3. **File touches.** From `tool_call` blocks by tool input: `Read` → `read`; `Edit`, `MultiEdit`, `NotebookEdit` → `edit`; `Write` → `write`. From `file_change` blocks: one row for each path. `path` is made relative to the session's checkout root when the file is under it (section 5).
+2. **Tool pairing.** A `tool_result` takes its `tool` name from the `tool_call` with the same call id, and records that call's address in `call_seq` and `call_block`. Position cannot pair them: calls run in parallel and in the background.
+3. **File touches.** From `tool_call` blocks by tool input: `Read` → `read`; `Edit`, `MultiEdit`, `NotebookEdit` → `edit`; `Write` → `write`. `ok` comes from the paired result, so a refused or failed edit has `ok = 0`; `via` is `tool`. From `file_change` blocks (Codex): one row for each path, with `add` → `write`, `update` → `edit`, `delete` → `delete`. From shell commands: when the log reports which files a command changed (Claude Code's `bashEditDiff`), one row for each, with `via = 'shell'`, at the address of the command's tool call. When one part of that command is a git command that rewrites the working tree (checkout, pull, merge, rebase, reset, stash and the like), and every other part only reads or prints (`cd`, another git command, `echo`, `tail`, `grep` and the like) and writes no file, the rows have `via = 'git'`. A command that also runs something else keeps `via = 'shell'`, because it may have edited the files itself, and applying a patch is an edit. On the development machine's history this rule marks 125 commands and 5,400 files; 16 commands with more than 50 files each stay `shell`. Measured with a looser rule that looked only at the first program: on the development machine's history, 325 such commands account for 7,700 changed files that nobody edited. This last source is partial: a script or a redirect that rewrites a file is often not reported, and one harness (sessions run through the SDK) reported none at all. `path` is made relative to the session's checkout root when the file is under it (section 5).
 4. **Commands.** From `tool_call` blocks of the `Bash` tool: `ok` comes from the paired result's `is_error`, and is NULL when there is no result. From `command` blocks: `ok` is the opposite of `is_error`. A row has the `seq` and `block` of the block it came from.
 5. **Links.** From `link` blocks; from `https://github.com/<owner>/<repo>/pull/<n>` in the text of `tool_result` blocks; and commit hashes that `git commit` prints in them (`[<branch> <hash>]`). A link row has the `seq` of the first block that mentions it.
 6. **Echo removal.** If a tool call is to cocomem itself, the text of its paired result is replaced by `[cocomem output omitted]`. Without this, each search would copy old snippets into the log and they would be found again. A tool call is to cocomem when its tool name starts with `mcp__cocomem__`, or when the text of its input contains a cocomem read command: the word `cocomem`, not directly after a letter, a digit, `_`, `.` or `-`, followed by white space and one of `search`, `read`, `sessions`, `query`, `brief`, `describe`. As a regular expression: `(?<![\w.-])cocomem\s+(search|read|sessions|query|brief|describe)\b`. This looks at the input text, not at a parsed command, so it matches `cocomem search x`, `cd /repo && cocomem read a:1`, `/usr/local/bin/cocomem search x`, and a command inside a quoted string of a script, such as `exec({cmd: "cocomem search x"})` in a Codex `exec` call. The whole result is dropped, even if the script printed other things too.
 7. **Redaction, before caps.** `redact.py` replaces known secret formats with `[redacted]` in every text that is stored: event text, turn prompt and answer, command, title. The formats are private-key blocks, `sk-…`, `ghp_…` and other GitHub tokens, AWS access keys, `Bearer <token>`, and `<name>_KEY=` / `TOKEN=` / `SECRET=` / `PASSWORD=` assignments. A private-key block with no end marker is redacted to the end of the text. Redaction runs on the full text, so a cap cannot cut a secret in a way that hides it from the patterns. `read --raw` returns the original bytes.
 8. **Caps, after redaction.** `text` is cut to 4,000 characters for `tool_call` and `tool_result`, and to 16,000 for other kinds. `truncated` is set when text was cut. The full record stays reachable with `read --raw`, by its line number.
+
+**Who started a session.** `sessions.started_by` is `agent` for a subagent transcript and for a Codex session with a parent or a `thread_source` of `subagent` or `guardian_review`. It is `user` when the first prompt's record says a person typed it (Claude Code `origin.kind` `human`, Codex `thread_source` `user`). It is NULL otherwise: a message that reaches Claude Code through its SDK carries no mark of who sent it, so a session that another session launched that way cannot be told from one a person started.
 
 **Session ids.**
 
@@ -344,11 +354,14 @@ The observed structure of both formats is in [session_formats.md](session_format
 
 **Claude Code mapping.** Only records of type `user` and `assistant` produce events. `api-request*` records repeat the same content and must be skipped.
 
-- `user` record, string or `text` content. The first rule that applies decides the kind:
-  1. `isCompactSummary` → `summary`.
-  2. `isMeta`, or `origin.kind` present and not `human` → `injected`.
-  3. The text starts with `<` or `[` → `injected`.
-  4. Otherwise `prompt`, or `task` in a subagent transcript.
+- `user` record, string or `text` content:
+  1. Record fields first (`isCompactSummary`, `isMeta`, `origin.kind`, `promptSource`). `isCompactSummary` → `summary`. `origin.kind` is `peer` → `agent_message`. `isMeta`, or `origin.kind` present and not `human`, or `promptSource` is `system` → `injected`.
+  2. Otherwise, strip harness wrappers from the start of the text, repeatedly: a closed `<tag>…</tag>` block whose tag is on a known list (`bash-input`, `bash-stdout`, `bash-stderr`, `system-reminder`, `ide_opened_file`, `ide_selection`, `command-name`, `command-message`, `command-args`, `local-command-stdout`, `local-command-stderr`, `local-command-caveat`, `task-notification`, `side-sessions-event`, `ci-monitor-event`, `create-pr-command`), and a `[Referenced session: …]` header up to the first blank line (its first line only, when no blank line follows, so that text under it is not lost). The stripped part becomes one `injected` block.
+  3. The rest: starts with `[Message from session:` → `agent_message`; starts with `[Request interrupted by` → `injected`; anything else → `prompt`, or `task` in a subagent transcript.
+  4. A slash command (the `command-name` wrapper with nothing after it) is a `prompt` whose text is the command and its arguments. The user typed it.
+  5. A leading tag that is not on the list stays user text.
+
+  The log marks who started a turn, but not which part of a message the harness wrote. So step 2 is a rule over known names, not a certainty: a new harness tag counts as user text until it is added. Measured on the development machine's history, the earlier rule (anything that starts with `<` or `[` is `injected`) lost at least 420 of about 2,650 real prompts.
 - `user` record, `tool_result` content: `tool_result`.
 - `assistant` record: `text` → `answer`; `thinking` with non-empty text → `thinking`; `tool_use` → `tool_call`.
 - `custom-title` and `ai-title` records set the title. A custom title wins; otherwise the last one wins.
@@ -360,16 +373,17 @@ The observed structure of both formats is in [session_formats.md](session_format
 
 **Codex mapping.** Each line is `{timestamp, type, payload}`. Lines that are not JSON objects are skipped.
 
-- `session_meta`: id, `cwd`, `git.branch`, `git.repository_url`, `parent_thread_id`.
+- `session_meta`: id, `cwd`, `git.branch`, `git.repository_url`, `parent_thread_id`, and `thread_source` for `started_by`.
 - `response_item` with `payload.type`:
-  - `message`: role `user` → `prompt`, or `injected` if the text starts with `<` or `[`; role `assistant` → `answer`; other roles are skipped.
+  - `message`: role `user` → the same wrapper rule as Claude Code, with Codex's known tags (`environment_context`, `recommended_plugins`, `skill`, `guardian_tool_descriptions`, `turn_aborted`, `subagent_notification`, `user_instructions`); role `assistant` → `answer`; other roles are skipped.
+  - `agent_message`: the readable text, with one line that names the author and the recipient → `agent_message`.
   - `reasoning`: summary text → `thinking`.
   - `function_call`, `custom_tool_call` → `tool_call`; `function_call_output`, `custom_tool_call_output` → `tool_result`.
 - `turn_context` gives `model`.
 - `compacted`: `message` → `summary`.
 - `event_msg` with `payload.type` `item_completed` gives commands and file changes directly. Codex logs do not link these items to tool calls by any id, so cocomem does not try to pair them:
   - An item of type `CommandExecution` gives one `command` block: the text is the last element of `command` when the list is `[<shell>, "-lc" or "-c", <text>]`, else the elements joined by spaces; `is_error` is `exit_code != 0`. The command's output is not stored here; it is already in a tool result.
-  - An item of type `FileChange` gives one `file_change` block with a change for each path in `changes`: `add` → `write`, anything else → `edit`.
+  - An item of type `FileChange` gives one `file_change` block with a change for each path in `changes`: `add` → `write`, `update` → `edit`, `delete` → `delete`; the item's `status` gives `ok`.
   - Other item types are skipped.
 - A `.jsonl.zst` file is decompressed in memory. Line numbers refer to the decompressed text.
 
@@ -588,6 +602,7 @@ The systemd unit restarts the daemon 5 s after an exit and stops trying after 10
 ```
 cocomem search <query>... [--project P | --all] [--kind K[,K...]] [--since 7d | DATE] [--until DATE]
                [--session S] [--source NAME] [--file PATH] [--tool T] [-n 10] [--offset 0] [--fts] [--json]
+               [--sort rank|newest|oldest] [--from A] [--to B] [--count] [--by session|kind|day|project]
 ```
 
 - **Query.** By default the words are terms that must all match. Each word is quoted for FTS5, so punctuation is safe. A part in double quotes is a phrase. A trailing `*` is a prefix match. `OR` between words is kept. `--fts` passes the query to FTS5 unchanged.
@@ -626,14 +641,21 @@ cocomem sessions [--project P | --all] [--since …] [--until …] [--branch B] 
 
 One line for each session, newest first: short id, last event time, agent, branch, counts of prompts and tool calls, pull-request refs, title. Subagent transcripts are left out unless `--subagents` is given.
 
+**search, beyond ranked hits.** Three options keep common questions out of SQL:
+
+- `--sort newest|oldest` orders all matching events by time, not only the best 1,000 by rank, and pages through them with no window limit. It answers "what is the latest statement about X".
+- `--from A --to B` limits a search to a range of records of one session (`--session` is required).
+- `--count` prints the exact number of matching events. With `--by session|kind|day|project` it prints exact counts for each group. A count is never widened to any-word matches.
+
 **query.** `cocomem query "<SQL>" [--limit 200] [--json]`.
 
 - The connection is read-only, and an authorizer denies `ATTACH` and every write.
 - One statement only.
 - A progress handler stops the statement after 5 s.
+- **A scan of text is noticed, not rewritten.** If the plan scans `events`, `turns` or `commands` and the statement filters a text column with `LIKE`, `GLOB` or `instr` without `events_fts`, the statement runs unchanged and the result carries a note that shows the full-text form. The two are not equivalent, so a rewrite could change the answer: `MATCH` finds whole words and ignores punctuation and case. The note recommends `MATCH` with the `LIKE` kept as a second condition. Measured on three patterns with punctuation, that form returned the same rows as `LIKE` alone except where the pattern matched inside a word (172 of 172, 879 of 880, 2,505 of 2,565), in about 0.2 s against 0.5 to 1.7 s. A pattern with no word in it, such as `%->%`, gets no note, and neither does `NOT LIKE`, which has no full-text form. A statement longer than 4,000 characters is not analysed. On 263,000 events the scan took 486 ms and the full-text form under 1 ms. The note is not given when an index narrows the rows first, for example a filter on one project.
 - Output is a table, cut at `--limit` rows with a note.
 
-**describe.** Prints each table and view with its columns and one-line descriptions, the event kinds, and six example queries. The text is built from a registry in `schema.py`, the same one that produces the DDL, so it cannot drift from the schema.
+**describe.** Prints each table and view with its columns and one-line descriptions, a "how to query" block, the limits of the data, the event kinds, and eight example queries. The text is built from a registry in `schema.py`, the same one that produces the DDL, so it cannot drift from the schema.
 
 **brief.** `cocomem brief [--project P] [--hook]`. All parts are SQL at read time:
 

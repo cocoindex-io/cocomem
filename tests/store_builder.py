@@ -93,6 +93,8 @@ class Ev:
     ts: str | None = None  # default: one minute after the event before
     is_error: bool = False
     truncated: bool = False
+    call_seq: int | None = None  # on a tool_result: the record of its tool_call
+    call_block: int | None = None  # default: 0 when call_seq is given
 
 
 @dataclass
@@ -102,6 +104,8 @@ class Touch:
     op: str = model.OP_EDIT
     abs_path: str | None = None  # default: /repo/<path>
     block: int = 0
+    ok: bool | None = True
+    via: str = model.VIA_TOOL
 
 
 @dataclass
@@ -130,6 +134,7 @@ def build_session(
     project_name: str | None = None,
     parent_session_id: str | None = None,
     agent_name: str | None = None,
+    started_by: str | None = None,
     cwd: str | None = "/repo",
     branch: str | None = "main",
     title: str | None = None,
@@ -201,6 +206,10 @@ def build_session(
                 text=ev.text,
                 truncated=int(ev.truncated),
                 is_error=int(ev.is_error),
+                call_seq=ev.call_seq,
+                call_block=(
+                    ev.call_block if ev.call_block is not None or ev.call_seq is None else 0
+                ),
             )
         )
 
@@ -224,6 +233,8 @@ def build_session(
                 ts=touch_ts,
                 path=touch.path,
                 op=touch.op,
+                ok=None if touch.ok is None else int(touch.ok),
+                via=touch.via,
             )
         )
     for turn_row in turn_rows:
@@ -271,6 +282,7 @@ def build_session(
         agent=agent,
         parent_session_id=parent_session_id,
         agent_name=agent_name,
+        started_by=started_by,
         project_id=project_id,
         project_name=project_name or project_id.rsplit("/", 1)[-1],
         cwd=cwd,
