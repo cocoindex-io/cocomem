@@ -151,7 +151,7 @@ def _state_for(paths: Paths) -> _ClientState:
 
 
 def take_warnings(paths: Paths | None = None) -> list[str]:
-    """Warnings collected since the last call: a crashed daemon, a slow Python build."""
+    """Warnings collected since the last call: a crashed daemon, settings that are not valid."""
     state = _state_for(paths or get_paths())
     with state.lock:
         taken, state.warnings = state.warnings, []

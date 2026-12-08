@@ -18,7 +18,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import sysconfig
 import threading
 import time
 import types
@@ -1325,17 +1324,6 @@ def test_daemon_writes_nothing_to_its_terminal(daemon_env: Paths) -> None:
     assert (out, err) == (b"", b"")
     assert child.returncode == 0
     assert "fake pipeline: printed to stdout" in paths.daemon_log.read_text()
-
-
-def test_free_threaded_python_is_reported(daemon: RunningDaemon) -> None:
-    free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
-    assert (server.FREE_THREADED_WARNING in daemon.handshake.warnings) == free_threaded
-    assert (server.FREE_THREADED_WARNING in paths_log(daemon.paths)) == free_threaded
-    assert (server.FREE_THREADED_WARNING in client.take_warnings(daemon.paths)) == free_threaded
-
-
-def paths_log(paths: Paths) -> str:
-    return paths.daemon_log.read_text()
 
 
 def test_client_module_stays_off_the_indexing_imports() -> None:

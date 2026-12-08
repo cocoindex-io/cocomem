@@ -8,7 +8,7 @@ The agent never has to "save a memory". The log is the memory; cocomem makes it 
 
 ## Install and set up
 
-cocomem needs Python 3.11 or later, on macOS or Linux. Use a standard Python build, not a free-threaded one: CocoIndex is much slower there ([cocoindex#2898](https://github.com/cocoindex-io/cocoindex/issues/2898)).
+cocomem needs Python 3.11 or later, on macOS or Linux.
 
 ```bash
 uv tool install cocomem

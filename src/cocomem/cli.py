@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import sysconfig
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -81,15 +80,6 @@ def _settings(paths: Paths) -> Settings:
 def _csv(value: str | None) -> list[str] | None:
     return [v.strip() for v in value.split(",") if v.strip()] if value else None
 
-
-def _is_free_threaded() -> bool:
-    return bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
-
-
-FREE_THREADED_WARNING = (
-    "This Python is a free-threaded build. CocoIndex is about 30 times slower on it "
-    "(cocoindex issue #2898); indexing will be slow. Install cocomem on a standard build."
-)
 
 # --- read commands -----------------------------------------------------------------------
 
@@ -344,9 +334,6 @@ def init(
     current: Settings | None = None
     if is_set_up(paths):
         current = _settings(paths)
-
-    if _is_free_threaded():
-        typer.echo(f"warning: {FREE_THREADED_WARNING}", err=True)
 
     typer.echo("Agent sessions found on this machine:")
     for f in found:
@@ -741,7 +728,7 @@ def doctor(
             typer.echo(str(e), err=True)
             raise typer.Exit(ops.EXIT_USAGE) from None
         return
-    ok, text = doctor_mod.run_checks(get_paths(), free_threaded=_is_free_threaded())
+    ok, text = doctor_mod.run_checks(get_paths())
     typer.echo(text)
     if not ok:
         raise typer.Exit(ops.EXIT_ERROR)

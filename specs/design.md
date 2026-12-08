@@ -86,11 +86,9 @@ src/cocomem/
     skill/SKILL.md
 ```
 
-Dependencies: `cocoindex` (1.3 or later), `typer`, `msgspec`, `pyyaml`, `questionary`, `mcp`, `zstandard`.
+Dependencies: `cocoindex` (1.4 or later), `typer`, `msgspec`, `pyyaml`, `questionary`, `mcp`, `zstandard`.
 
 The read path (`store.py`, `render.py`, `identity.py`, `daemon/client.py`) must not import `cocoindex`. This keeps `cocomem search` fast to start.
-
-**Free-threaded Python.** CocoIndex is about 30 times slower for each row on free-threaded builds (cocoindex issue #2898). The daemon logs a warning at start if `sysconfig.get_config_var("Py_GIL_DISABLED")` is set, and `doctor` and `init` report it. It does not refuse to run.
 
 ### 3. Store schema
 
@@ -765,7 +763,7 @@ Loading the settings fails with a clear message, which names the key, when: one 
 
 The exact hook configuration format must be checked against the current Claude Code documentation when this is implemented.
 
-**doctor** checks: Python build (free-threaded or not), `settings.yml`, each source root, daemon reachability and phase, store and schema version, counts, files that failed to parse, sessions with unknown record types or bad lines, session ids found in more than one source, permissions of `COCOMEM_DIR`, and integrations. `doctor --file <path>` parses one file and prints its record-type counts and the rows it would produce.
+**doctor** checks: `settings.yml`, each source root, daemon reachability and phase, store and schema version, counts, files that failed to parse, sessions with unknown record types or bad lines, session ids found in more than one source, permissions of `COCOMEM_DIR`, and integrations. `doctor --file <path>` parses one file and prints its record-type counts and the rows it would produce.
 
 ### 11. Lifecycle
 
@@ -900,7 +898,7 @@ Install, `init`, the six read commands, how retention works, how to exclude, how
 |---|---|
 | FTS5, indexes and SQL attachments in the SQLite target | Released in CocoIndex 1.4.0 (cocoindex#2900), the lowest version cocomem allows. cocomem declares its full-text index, nine secondary indexes and one view through it |
 | Debounce and concurrent dispatch in `walk_dir` | Released in CocoIndex 1.4.0 (cocoindex#2899). cocomem passes `debounce` of 300 ms with a maximum wait of 2 s |
-| Free-threaded slowdown (issue #2898) | Not needed to ship. Until fixed, cocomem warns on free-threaded builds |
+| Free-threaded slowdown (issue #2898) | Fixed in CocoIndex 1.4.0 (cocoindex#2901). cocomem runs on free-threaded builds without a warning |
 
 ## Decisions made here that the proposal left open
 
