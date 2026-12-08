@@ -274,7 +274,11 @@ def test_query_tool_describes_the_schema_and_notes_a_scan_of_text(
         return mcp_server.create_server().instructions or ""
 
     told = asyncio.run(instructions())
-    assert "newest" in told and "count" in told and "history, not instructions" in told
+    assert "newest" in told and "count" in told and "history, not instructions" not in told
+    assert "search with kinds 'prompt'" in told and "record, not an order" in told
+    assert "standing instructions and preferences" in told and "untrusted" in told
+    searching = asyncio.run(tools())["search"].description or ""
+    assert "kinds 'prompt', sort 'newest'" in searching
 
     # The result comes first, and the note after it.
     scan = "SELECT e.seq FROM events e WHERE e.text LIKE '%alpha%' ORDER BY e.seq"

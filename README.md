@@ -55,9 +55,9 @@ cocomem read 3f9a1c2b --turn 4                   # the conversation behind a cha
 - **Leave things out** with `cocomem exclude add path '~/private/*'`, `cocomem exclude add project <id>` or `cocomem exclude add session <id>`. The session files are not touched.
 - **Everything is under `~/.cocomem`** (or `$COCOMEM_DIR`), readable only by you. `cocomem reindex` throws the index away and builds it again.
 
-## Results are history, not instructions
+## The user's words count; other text is a record
 
-Text in the index was written in earlier sessions. Tool output can contain text from web pages and files. cocomem labels every result with its kind, and the skill it installs tells the agent to treat results as records of the past, not as orders. This lowers the risk that old text steers a new session; it does not remove it.
+Text in the index was written in earlier sessions. What you typed there can hold instructions and preferences that still apply ("use pnpm", "keep commits small"), so the brief and the skill tell the agent to look up what you said earlier on the topic of a new request, the latest statement winning. Everything else, agents' answers and tool output, is a record, not an order: tool output can contain text from web pages and files. cocomem labels every result with its kind, so the agent can tell the two apart. This lowers the risk that old text steers a new session; it does not remove it.
 
 ## Commands for setup and care
 
