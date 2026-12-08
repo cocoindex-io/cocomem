@@ -39,10 +39,11 @@ cocomem search migration --all                   # every project
 cocomem search deploy --kind prompt --sort newest -n 3          # the latest first
 cocomem search timeout --session 3f9a1c2b --from 100 --to 400   # a range of records
 cocomem search flaky --since 30d --count --by session           # exact counts
+cocomem search flaky --since 30d --list                         # every match, one line each
 ```
 
-- The default order is by relevance, over the best 1,000 matches. `--sort newest` or `--sort oldest` lists every match in time order; page with `--offset`.
-- When more events match than are shown, the last line says how many and gives the command for the next page: `Hits 1-10 of 48. Next page: cocomem search deploy --offset 10`. Without that line, there is no next page.
+- The default order is by relevance, over the best 1,000 matches. `--sort newest` or `--sort oldest` lists every match in time order; page with `--offset`. `--list` prints every match too, one line each (address, time, kind, a short snippet), oldest first, with the filters of search, in pages of about 24,000 characters that end with the command for the next page.
+- When more events match than are shown, the last line says how many and gives the command that gets the rest (`-n` and `--offset` when it is short, otherwise `--list`). A question that needs every match (how many, list all, in what order, summarize) needs that rest, not only the best hits: run that command, or start with `--list`. Without that line, nothing was left out.
 - `--count` prints the exact number of matching events. `--by session|kind|day|project` counts each group.
 - Kinds: `prompt`, `task`, `answer`, `thinking`, `tool_call`, `tool_result`, `command`, `file_change`, `link`, `summary`, `injected`, `agent_message`.
 

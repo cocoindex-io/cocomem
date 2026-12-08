@@ -603,6 +603,7 @@ The systemd unit restarts the daemon 5 s after an exit and stops trying after 10
 cocomem search <query>... [--project P | --all] [--kind K[,K...]] [--since 7d | DATE] [--until DATE]
                [--session S] [--source NAME] [--file PATH] [--tool T] [-n 10] [--offset 0] [--fts] [--json]
                [--sort rank|newest|oldest] [--from A] [--to B] [--count] [--by session|kind|day|project]
+               [--list [--max-chars 24000]]
 ```
 
 - **Query.** By default the words are terms that must all match. Each word is quoted for FTS5, so punctuation is safe. A part in double quotes is a phrase. A trailing `*` is a prefix match. `OR` between words is kept. `--fts` passes the query to FTS5 unchanged.
@@ -617,7 +618,28 @@ cocomem search <query>... [--project P | --all] [--kind K[,K...]] [--since 7d | 
   ```
 
   The address is `<session prefix>:<seq>`. The snippet comes from FTS5 `snippet()`, 24 tokens. `--json` returns the same fields plus `block`, `turn` and the full `session_id`.
-- **A cut list says so.** When more events match than the page shows, the last line gives the number of matches and the exact command for the next page: `Hits 1-20 of 48. Next page: cocomem search hike --all --kind prompt,answer -n 20 --offset 20`. The command repeats the query and every filter of this one. By rank, its `-n` is cut so that the page does not reach past the 1,000-row window. A complete list, or its last page, has no such line, so an agent can tell the two apart. `--json` has the command as `continuation`.
+- **A cut list says so, and offers the rest.** When more events match than the page shows, the last line gives the number of matches, says the hits are the best matches (or newest or oldest first), says that a question about every match needs the rest, and gives the exact command that gets it. The command repeats the query and every filter of this one. Claude Code saves a tool output of more than about 30,000 characters to a file and shows a 2 KB preview, so the command depends on how long the rest would print, estimated from the hits on this page:
+  - When the rest would print in about 20,000 characters, the command gets all of it in one page, with `-n <rest> --offset <shown>`:
+
+    ```
+    Hits 1-10 of 71, best matches first. A question about every match (how many, list all, in what order) needs the other 61: cocomem search calculus --all --kind prompt -n 61 --offset 10
+    ```
+  - Otherwise, and always by rank when the 1,000-row window is full (the rest of the window is then not the rest of the matches), the command is the `--list` of every match, oldest first (newest first after `--sort newest`):
+
+    ```
+    Hits 1-30 of 843, best matches first. A question about every match (how many, list all, in what order) needs all 843, one line each, oldest first: cocomem search problems --all --kind prompt --list
+    ```
+
+  By rank the number of matches is counted up to the window and shown as `1,000+` when it is full; the line then says "needs every match". A complete list, or its last page, has no such line, so an agent can tell the two apart. `--json` has the command as `continuation`, and what it gets as `continuation_kind`: `rest` or `list`.
+- **`--list`: every match, one line each.** `--list` prints every matching event, not only the best 1,000, in time order: oldest first, or newest first with `--sort newest`. It takes every filter of search, and is widened like it when no event has all the words. One line per event: address, time, kind (with its tool) and a snippet of FTS5 `snippet()`, 12 tokens, cut to 80 characters. Lines are added while the output stays within `--max-chars` (default 24,000, under Claude Code's limit); the first is always listed. The last line says which matches the page has, of the exact number, and the command for the next page, with `--offset`:
+
+  ```
+  ac576bb1:2  2024-07-01 12:00  prompt  …gaps in integration, specifically in problems like ∫(2x + 1) dx, where I…
+  ac576bb1:4  2024-07-01 12:00  prompt  I reviewed partial derivatives today, and I'm having trouble with problems…
+  Matches 1-216 of 843, oldest first. Next page: cocomem search problems --all --kind prompt --list --offset 216
+  ```
+
+  The last page ends with `Matches 649-843 of 843, oldest first. No more.`, and a list that fits in one page with `All 85 matches, oldest first.` Oldest first, events indexed between two pages come at the end, so the pages of a growing store do not skip earlier events. `--list` takes no `-n` and no `--count`; `--max-chars` needs `--list`. In `--json`, `continuation_kind` is `page`.
 
 **read.**
 
@@ -642,9 +664,10 @@ cocomem sessions [--project P | --all] [--since …] [--until …] [--branch B] 
 
 One line for each session, newest first: short id, last event time, agent, branch, counts of prompts and tool calls, pull-request refs, title. Subagent transcripts are left out unless `--subagents` is given.
 
-**search, beyond ranked hits.** Three options keep common questions out of SQL:
+**search, beyond ranked hits.** Four options keep common questions out of SQL:
 
 - `--sort newest|oldest` orders all matching events by time, not only the best 1,000 by rank, and pages through them with no window limit. It answers "what is the latest statement about X".
+- `--list` prints every matching event in time order, one short line each, in pages that fit what an agent's tool output shows (above). It answers questions that need every match: how many, list all, in what order, summarize.
 - `--from A --to B` limits a search to a range of records of one session (`--session` is required).
 - `--count` prints the exact number of matching events. With `--by session|kind|day|project` it prints exact counts for each group. A count is never widened to any-word matches.
 
