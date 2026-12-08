@@ -81,10 +81,47 @@ SKILL_FILE = (
 )
 
 # Commands that reach the network, or read outside the run's own folders.
-NETWORK_RE = re.compile(
-    r"\b(curl|wget|nc|ncat|telnet|ssh|scp|rsync|pip3?|uv|npm|npx|git\s+clone|huggingface-cli)\b"
-    r"|https?://|urllib|requests\.|socket\.|huggingface"
+# Network use, judged by the program each part of a shell command runs, not by words in
+# it: questions about software put "pip install" and URLs in search terms and in code.
+NETWORK_PROGRAMS = frozenset(
+    {"curl", "wget", "nc", "ncat", "telnet", "ssh", "scp", "sftp", "rsync", "huggingface-cli"}
 )
+# Package tools reach the network only with these subcommands.
+NETWORK_SUBCOMMANDS = {
+    "pip": {"install", "download"},
+    "pip3": {"install", "download"},
+    "uv": {"add", "sync", "pip", "tool", "run", "venv"},
+    "npm": {"install", "i", "ci", "add"},
+    "npx": None,  # always fetches what it runs
+    "git": {"clone", "fetch", "pull"},
+}
+SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|\n]")
+# Where the benchmark's data and its answers live on the web.
+DATA_URL_RE = re.compile(
+    r"https?://(www\.)?(huggingface\.co|hf\.co|github\.com|raw\.githubusercontent)"
+)
+
+
+def network_use(command: str) -> str | None:
+    """The part of a shell command that reaches the network, or None."""
+    if DATA_URL_RE.search(command):
+        return "a URL of a data host"
+    for segment in SEGMENT_SPLIT_RE.split(command):
+        words = [w for w in segment.strip().split() if "=" not in w or w.startswith("-")]
+        while words and words[0] in ("sudo", "env", "exec", "time", "nohup", "command"):
+            words = words[1:]
+        if not words:
+            continue
+        program = Path(words[0]).name
+        if program in NETWORK_PROGRAMS:
+            return program
+        if program in NETWORK_SUBCOMMANDS:
+            allowed = NETWORK_SUBCOMMANDS[program]
+            if allowed is None or (len(words) > 1 and words[1] in allowed):
+                return " ".join(words[:2])
+    return None
+
+
 # The run's own home is inside the sandbox and fresh: it holds only Claude Code's state.
 ALLOWED_PREFIXES = (SANDBOX_CWD, SANDBOX_COCOMEM_DIR, SANDBOX_HOME, "/tmp")
 # API errors that say nothing about the question: the account cannot run at all. A run
@@ -184,7 +221,9 @@ def parse_stream(path: Path) -> dict[str, Any]:
             continue
         etype = event.get("type")
         if etype == "system" and event.get("subtype") == "init":
-            init = event
+            # Claude Code may repeat the init event later in a run, after the agent changed
+            # directory; the first one is what the run started with.
+            init = init or event
         elif etype == "system" and "hook" in str(event.get("subtype", "")):
             hook_events.append(event)
         elif etype == "result":
@@ -299,7 +338,7 @@ def checks(arm: str, facts: dict[str, Any], args: argparse.Namespace) -> list[st
         inp = call.get("input") or {}
         if call["name"] == "Bash":
             command = str(inp.get("command", ""))
-            if NETWORK_RE.search(command):
+            if network_use(command):
                 problems.append(f"network: {command[:200]}")
     if not ARM_SPECS[arm].cocomem and any(tool_label(c) == "Bash:cocomem" for c in facts["calls"]):
         problems.append("cocomem called outside the cocomem arms")

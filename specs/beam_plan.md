@@ -1,6 +1,6 @@
 # Benchmark plan: BEAM 1M and 10M
 
-Status: plan only. Nothing here has run on a model. The dataset facts and the measurements in sections 2 to 4 were checked on 2026-12-08 against the sources named there. Section 10 and every number marked **(estimate)** are projections.
+Status: built and run with the recommended decisions (section 15). The harness is in `bench/longmemeval/` (`beam_*.py`, `prompts/beam/`, `slice-beam.json`). The pilot ran and passed its conditions (section 17); the slice ran (section 18). The dataset facts and the measurements in sections 2 to 4 were checked on 2026-12-08 against the sources named there; section 10's numbers are the estimates made before the pilot.
 
 This plan reuses the LongMemEval harness (`bench/longmemeval/`) and its method: sandbox, arms, judge through `claude -p`, and reports ([benchmark_plan.md](benchmark_plan.md)). It covers only what BEAM changes.
 
@@ -356,3 +356,68 @@ done
 - Official code (MIT): https://github.com/mohammadtavakoli78/BEAM at `b2da22e`: `src/evaluation/compute_metrics.py`, `run_evaluation.py`, `report_results.py`, `src/llm.py`, `src/prompts.py`, `src/answer_probing_questions/long_term_memory_methods.py`.
 - Article: https://hatchery.build/blog/the-bitter-lesson-for-agent-memory. Its code (no license, read only): https://github.com/clavia-labs/agent-memory-benchmarks (`README.md`, `benchmarks/beam/grader.py`, `log.ts`, `icl.ts`, `scripts/export-beam.py`). Its results (MIT): https://huggingface.co/datasets/clavia-labs/agent-memory-benchmarks (`beam-1m.tar.gz`, `beam-10m.tar.gz`, `longmemeval-v1-s.tar.gz`).
 - Our V1-S runs: `~/cocomem-bench/runs/slice` (costs, tool output sizes, saved outputs).
+
+## 17. Decisions taken and pilot result
+
+**Decisions** (section 15), all as recommended:
+
+- **D1.** cocomem's turn list was capped first, in cocomem pull request #5; the runs use cocomem `5d3b03a` (that pull request, identical to `main` after it merged).
+- **D2.** The "continuing a long conversation" framing (`prompts/beam/`).
+- **D3.** A `Current date:` line with the conversation's latest date.
+- **D4.** The official judge prompt verbatim; the official score and the rubric score are both reported.
+- **D5.** Pilot in all five arms; slice in A0, A1, A2 and B2. B1 never found the history in the pilot (evidence seen in 0 of 17 runs), so it is not in the slice.
+- **D6.** 100 questions at 1M (10 conversations) and 100 at 10M (all 10).
+- **D7.** The subscription, as for LongMemEval; the pilot's cost was well within the estimates.
+- **D8.** One session file per conversation.
+- **D9.** Conversations 5, 26, 33 and 34 of 1M left out of the draw.
+
+**Data, as extracted** (`beam_extract.py`; `data/beam-<size>-extract.json`): 700 questions at 1M and 200 at 10M. Id restarts in exactly the four 1M conversations of D9. At 10M, 5 date inversions in 4 conversations, and one batch without a date (conversation 7, plan 1 batch 1), which takes the next batch's date. The 20 slice conversations pass the conversion check (one session, one event per message, no plan line or dataset field in the file) and the index check in both layouts; no evidence message of a slice question is over cocomem's cap.
+
+**Judge.** `prompts/beam/judge.txt` is checked against the upstream string's sha256 at every start. The tau-b used for event ordering agrees with `scipy.stats.kendalltau(variant="b")` to 2e-16 on 2,000 random cases with ties.
+
+**Pilot** (20 questions, conversations `b1m-11` and `b10m-04`, 100 runs, all clean, all items graded):
+
+| Arm | 1M official | 1M rubric | 1M mean cost | 10M official | 10M rubric | 10M mean cost |
+|---|---|---|---|---|---|---|
+| A0 no history | 0.153 | 0.137 | $0.012 | 0.219 | 0.211 | $0.011 |
+| A1 raw files, named | 0.700 | 0.716 | $0.119 | 0.539 | 0.551 | $0.098 |
+| A2 cocomem, named | 0.689 | 0.671 | $0.081 | 0.500 | 0.504 | $0.066 |
+| B1 raw files, out of the box | 0.173 | 0.157 | $0.011 | 0.219 | 0.200 | $0.011 |
+| B2 cocomem installed | 0.569 | 0.543 | $0.078 | 0.577 | 0.578 | $0.082 |
+
+Section 9's four conditions:
+
+1. All runs clean by the LongMemEval checks: yes.
+2. Saved tool outputs in the B layout: not exercised. No B run produced an output large enough to be saved. The folder was shown writable in a direct sandbox test (benchmark_plan.md section 16).
+3. Every judge reply parsed; a hand check of 40 item verdicts (8 per arm, drawn at random) agrees on 39. The one disagreement: an event-ordering rubric item that is a bare topic name ("Limitations and generalizations") was read by the judge as a demand to acknowledge limitations, and passed a no-history answer that declined. The official prompt does not give the judge the question, which invites this.
+4. Cost per run within 2x of section 10: yes, below it. A1 cost $0.12 a run at 1M and $0.10 at 10M against estimates of $0.17 and $0.25.
+
+Other pilot observations: with one conversation each, the intervals have no width, and 10 questions per size say little. A1 and A2 score close together; A2 costs about 0.67 of A1. In B2 the brief's suggestion `cocomem read <id>` was followed 10 times; with pull request #5 that list is capped. A1 got 13 saved tool outputs (3 at 1M, 10 at 10M), A2 2, B2 none.
+
+## 18. Slice result
+
+200 questions (100 at 1M on 10 conversations, 100 at 10M on all 10), arms A0, A1, A2 and B2, one run each: 800 runs, all clean, every rubric item graded. cocomem `5d3b03a`, Sonnet 5.5 at high effort, Opus 5.5 as judge with BEAM's prompt. Reports: `~/cocomem-bench/runs/beam-1m-slice/report.md` and `~/cocomem-bench/runs/beam-10m-slice/report.md`. Intervals are 95% bootstrap intervals that resample conversations.
+
+| Arm | 1M official | 10M official | 1M pass | 10M pass | 1M median cost | 10M median cost |
+|---|---|---|---|---|---|---|
+| A0 no history | 0.289 (0.247 to 0.328) | 0.183 (0.159 to 0.207) | 31 | 18 | $0.009 | $0.010 |
+| A1 raw files, named | 0.709 (0.665 to 0.747) | 0.707 (0.657 to 0.757) | 82 | 78 | $0.093 | $0.108 |
+| A2 cocomem, named | 0.704 (0.676 to 0.735) | 0.627 (0.573 to 0.684) | 83 | 74 | $0.057 | $0.060 |
+| B2 cocomem installed | 0.679 (0.633 to 0.724) | 0.603 (0.550 to 0.660) | 77 | 67 | $0.062 | $0.070 |
+
+The rubric score (the article's protocol) tells the same story within 0.03 everywhere.
+
+- **At 1M, cocomem matches raw files at 0.62 of the cost.** A2 minus A1: −0.006 (−0.043 to +0.033). Cost 0.62, tokens 0.71, tool calls 0.74.
+- **At 10M, raw files are ahead.** A2 minus A1: −0.080 (−0.117 to −0.037), at 0.61 of the cost. Passes differ less (78 against 74; McNemar p = 0.48). A1 saw the evidence in 73 of 88 questions that have evidence, A2 in 65. The gap is largest in multi-session reasoning (0.39 against 0.15 of 10), instruction following (0.85 against 0.72) and abstention (1.00 against 0.80).
+- **Why, from the 12 questions where A1 scored much higher at 10M:**
+  - **Totals and enumerations.** Asked for a total over many progress updates, A1 wrote a Python script that scanned all 20,000 messages and found every update; A2 read the top 30 hits of a ranked search and a narrow SQL filter, and missed most. In 6 of the 12, both arms had the evidence in front of them: what differed was how completely and how carefully they used it.
+  - **Retrieval misses:** 2 of the 12, where A2 never saw the evidence.
+  - **Abstention:** 3 of the 12. A2 found the assistant's earlier discussion of a topic and reported it, where A1 said the user's own decision was not on record.
+
+  cocomem can scan every event too (`cocomem query` with SQL over `events`), but its skill leads with ranked `search`, whose first page is the top 20 or 30.
+- **Out of the box, B2 is close to A2:** −0.025 at both sizes, intervals across zero. It followed the brief's `cocomem read <id>` 48 times at each size; since pull request #5 that list is capped.
+- **A1 leans on saved outputs.** Its raw greps were saved to files 49 times at 1M and 87 at 10M, against 5 to 15 for the cocomem arms.
+- **The floor:** A0 scores 0.29 at 1M and 0.18 at 10M, mostly from abstention (1.00) and preference and instruction questions answered sensibly without history.
+- **Size:** 900 runs (pilot and slice), 54M tokens, $60 for the agents and $77 for the judge at Claude Code's API-price estimate. The judge cost three times the estimate of section 10: one Opus call per rubric item, on long answers.
+
+**What this suggests for cocomem** (not tested here): on one very long session, an agent needs to know when a question wants every match, not the best ones. The skill could say that "how many", "list every" and "summarize all" questions call for `search --count`, paging, or `query` over `events`, and the search output could note how many matches lie beyond the page, which pull request #5 now does. A slice with repeats, or the same slice after such a change, would show whether the 10M gap closes.
