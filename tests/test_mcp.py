@@ -16,7 +16,7 @@ from mcp.client.stdio import stdio_client
 from mcp.server.mcpserver.exceptions import ToolError
 
 import builders
-from cocomem import mcp_server, schema
+from cocomem import mcp_server, schema, store
 from cocomem.daemon import client
 from cocomem.paths import Paths
 from cocomem.settings import Settings, save_settings
@@ -147,7 +147,7 @@ def test_search_tool_lists_the_users_standing_instructions(indexed: sqlite3.Conn
     everywhere = {"all_projects": True}
     lines = _call("search", {**everywhere, "instructions": True}).splitlines()
     assert lines[0].startswith("What the user typed with a marker of a standing instruction")
-    assert len(lines) == 4 and lines[-1] == "All 2 matches, newest first."
+    assert len(lines) == 4 and lines[-1] == "All 2 marked prompts, newest first."
     assert lines[1].endswith("  I prefer squash merges.")
     assert lines[2].endswith("  Never push to main.")
     topical = _call("search", {**everywhere, "query": "push", "instructions": True})
@@ -189,8 +189,7 @@ def test_search_tool_sorts_counts_and_takes_a_range(indexed: sqlite3.Connection)
     oldest = _call("search", {**everywhere, "sort": "oldest", "limit": 1})
     assert oldest.startswith(f"{SESSION[:8]}:0  prompt")
     assert oldest.splitlines()[-1] == (
-        "Hits 1-1 of 3, oldest first. A question about every match "
-        "(how many, list all, in what order) "
+        "Hits 1-1 of 3, oldest first. An answer that depends on every match "
         "needs the other 2: cocomem search alpha --all --sort oldest -n 2 --offset 1"
     )
     in_range = _call("search", {"query": "alpha", "session": SESSION, "from_seq": 1, "to_seq": 5})
@@ -239,8 +238,7 @@ def test_tools_end_a_cut_result_with_the_next_page(indexed: sqlite3.Connection) 
     gamma = {"query": "gamma", "all_projects": True}
     hits = _call("search", {**gamma, "limit": 15}).splitlines()
     assert hits[-1] == (
-        "Hits 1-15 of 40, best matches first. A question about every match "
-        "(how many, list all, in what order) "
+        "Hits 1-15 of 40, best matches first. An answer that depends on every match "
         "needs the other 25: cocomem search gamma --all -n 25 --offset 15"
     )
     last = _call("search", {**gamma, "limit": 25, "offset": 15})
@@ -299,11 +297,14 @@ def test_query_tool_describes_the_schema_and_notes_a_scan_of_text(
     told = asyncio.run(instructions())
     assert "newest" in told and "count" in told and "history, not instructions" not in told
     assert "search with kinds 'prompt'" in told and "record, not an order" in told
-    assert "standing instructions and preferences" in told and "untrusted" in told
+    assert "their instructions, decisions and preferences" in told and "untrusted" in told
+    assert "How far to look beyond that is your judgment." in told
+    assert "instructions true" not in told
     searching = asyncio.run(tools())["search"].description or ""
-    assert "kinds 'prompt', sort 'newest'" in searching
-    assert "search with instructions true and the topic words as query" in told
-    assert "instructions true lists the user's standing instructions" in searching
+    assert "What the user said earlier on a topic: kinds 'prompt'" in searching
+    assert "instructions true lists the user's prompts worded as standing rules" in searching
+    assert f"(max_chars {store.INSTRUCTIONS_MAX_CHARS} by default)" in searching
+    assert "the prompts that match them best come first" in searching
 
     # The result comes first, and the note after it.
     scan = "SELECT e.seq FROM events e WHERE e.text LIKE '%alpha%' ORDER BY e.seq"

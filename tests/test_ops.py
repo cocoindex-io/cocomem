@@ -55,8 +55,7 @@ def test_search_options_reach_the_store(
     paged = search(sort="oldest", limit=2, offset=2)
     assert seqs(paged) == [2, 3]
     assert paged.text.splitlines()[-1] == (
-        "Hits 3-4 of 6, oldest first. A question about every match "
-        "(how many, list all, in what order) "
+        "Hits 3-4 of 6, oldest first. An answer that depends on every match "
         "needs the other 2: cocomem search dingo --all --sort oldest -n 2 --offset 4"
     )
     listed = search(listing=True, max_chars=80)

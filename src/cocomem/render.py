@@ -45,8 +45,8 @@ HOOK_MAX_CHARS = 1500
 # ``cocomem read`` and says little about what is in it. The brief offers its latest turns.
 LONG_SESSION_TURNS = 200
 LATEST_TURNS = 20
-# Said when a search is cut: the hits left out matter to these questions.
-EVERY_MATCH = "A question about every match (how many, list all, in what order)"
+# Said when a search is cut: the hits left out matter to an answer that needs them all.
+EVERY_MATCH = "An answer that depends on every match"
 SEARCH_FURTHER = "To look further: cocomem search <words>. To read an item: cocomem read <address>."
 
 _TITLE_CHARS = 80
@@ -234,7 +234,7 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
             needs = f"the other {n_matches - shown_to:,}"
         else:
             listed = "newest" if result.sort == SORT_NEWEST else "oldest"
-            which = "every match" if more else f"all {total}"
+            which = "all of them" if more else f"all {total}"
             needs = f"{which}, one line each, {listed} first"
         lines.append(
             f"Hits {result.offset + 1:,}-{shown_to:,} of {total}, {order}. "
@@ -272,12 +272,11 @@ def _instructions_head(result: SearchResult, n_matches: int) -> str:
         f"({', '.join(INSTRUCTION_MARKERS)}): {_count(n_matches, 'prompt')}"
     )
     if not result.topic:
-        order = ", newest first" if result.sort == SORT_NEWEST else ", oldest first"
+        order = f", {result.sort} first"
     else:
         order = (
-            f"; the {result.n_topical:,} with a word of {_quoted(result.topic, _TITLE_CHARS)} "
-            f"first, most such words first, then the other {n_matches - result.n_topical:,}; "
-            f"each {result.sort} first"
+            f"; the {result.n_topical:,} with a topic word first, the best matches first, "
+            f"then the other {n_matches - result.n_topical:,}, {result.sort} first"
         )
     return (
         f"{head}{order}. The latest that bears on the request wins. "
@@ -285,24 +284,24 @@ def _instructions_head(result: SearchResult, n_matches: int) -> str:
     )
 
 
-def _list_order(result: SearchResult) -> str:
-    if result.instructions and result.topic:
-        return f"topic words first, then {result.sort} first"
-    return f"{result.sort} first"
-
-
 def _list_end(result: SearchResult, n_matches: int) -> str:
-    """The last line of a list: which matches it has, and the command for the next ones."""
+    """The last line of a list: which matches it has, of how many, and the command for the
+    next ones. Those of --instructions are the marked prompts."""
     first, last = result.offset + 1, result.offset + len(result.hits)
-    order = _list_order(result)
+    order = f"{result.sort} first"
+    if result.instructions and result.topic:
+        order = f"best topic matches first, then the rest {order}"
+    which = "Marked prompts" if result.instructions else "Matches"
     if result.continuation:
         return (
-            f"Matches {first:,}-{last:,} of {n_matches:,}, {order}. "
+            f"{which} {first:,}-{last:,} of {n_matches:,}, {order}. "
             f"Next page: {result.continuation}"
         )
     if result.offset == 0:
+        if result.instructions:
+            return f"All {_count(n_matches, 'marked prompt')}, {order}."
         return f"All {_count(n_matches, 'match', 'matches')}, {order}."
-    return f"Matches {first:,}-{last:,} of {n_matches:,}, {order}. No more."
+    return f"{which} {first:,}-{last:,} of {n_matches:,}, {order}. No more."
 
 
 # --- read --------------------------------------------------------------------------------
