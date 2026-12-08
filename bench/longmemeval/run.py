@@ -560,10 +560,17 @@ def main() -> None:
                     raise SystemExit(f"{qid}: build its {spec.layout} index first")
 
     run_dir = RUNS_DIR / args.run
-    if (run_dir / "config.json").exists() and read_json(run_dir / "config.json").get(
-        "split"
-    ) != SPLIT:
-        raise SystemExit(f"{run_dir} holds runs of another split; choose another --run name")
+    if (run_dir / "config.json").exists():
+        earlier = read_json(run_dir / "config.json")
+        if earlier.get("split") != SPLIT:
+            raise SystemExit(f"{run_dir} holds runs of another split; choose another --run name")
+        # Older folders have no model in their config: they were all run with the default.
+        for key, default in (("model", "claude-sonnet-5-5"), ("effort", "high")):
+            if earlier.get(key, default) != getattr(args, key):
+                raise SystemExit(
+                    f"{run_dir} holds runs with {key} {earlier.get(key, default)}; "
+                    "choose another --run name"
+                )
     write_json(run_dir / "config.json", {**vars(args), "split": SPLIT, "ids": ids, "arms": arms})
     jobs = [
         (arm, qid)

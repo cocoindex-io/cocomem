@@ -127,6 +127,28 @@
       "b1m-11-preference_following-2",
       "b1m-11-summarization-2",
       "b1m-11-temporal_reasoning-2"
+    ],
+    "lookback": [
+      "b1m-10-instruction_following-2",
+      "b1m-10-preference_following-1",
+      "b1m-11-instruction_following-2",
+      "b1m-11-preference_following-1",
+      "b1m-13-instruction_following-1",
+      "b1m-13-preference_following-1",
+      "b1m-15-instruction_following-1",
+      "b1m-15-preference_following-2",
+      "b1m-19-instruction_following-2",
+      "b1m-19-preference_following-1",
+      "b1m-22-instruction_following-2",
+      "b1m-22-preference_following-2",
+      "b1m-24-instruction_following-1",
+      "b1m-24-preference_following-2",
+      "b1m-25-instruction_following-1",
+      "b1m-25-preference_following-1",
+      "b1m-27-instruction_following-1",
+      "b1m-27-preference_following-2",
+      "b1m-32-instruction_following-2",
+      "b1m-32-preference_following-2"
     ]
   },
   "beam-10m": {

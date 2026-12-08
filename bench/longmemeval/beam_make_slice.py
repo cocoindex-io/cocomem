@@ -7,9 +7,10 @@
 - 10M: all 10 conversations.
 - From each conversation, one question per ability, drawn from its two: 10 questions.
 - Pilot: the first conversation drawn at each size, all 10 of its slice questions.
-- Look-back set (10M only, specs/lookback_plan.md): for each conversation, the instruction
-  and preference questions the slice did not draw, 20 in all. No random draw, so the slice
-  itself is unchanged.
+- Look-back set (specs/lookback_plan.md): for each conversation, the instruction and
+  preference questions the slice did not draw, 20 in all at each size. 10M's is where the
+  look-back wording was measured; 1M's is held out from that tuning. No random draw, so the
+  slice itself is unchanged.
 
 Writes slice-beam.json, which is committed before any run.
 """
@@ -53,6 +54,18 @@ def draw(split: str, histories: list[str], rng: random.Random) -> dict[str, obje
     return {"histories": histories, "questions": questions, "pilot": pilot}
 
 
+def lookback(split: str, s: dict[str, object]) -> list[str]:
+    """The instruction and preference questions of the drawn conversations that the slice left out."""
+    drawn = {str(q) for q in s["questions"]}  # type: ignore[attr-defined]
+    by_history = items(split)
+    return sorted(
+        str(item["question_id"])
+        for hid in s["histories"]  # type: ignore[attr-defined]
+        for item in by_history[hid]
+        if item["question_type"] in LOOKBACK_ABILITIES and item["question_id"] not in drawn
+    )
+
+
 def main() -> None:
     rng = random.Random(SEED)
     eligible = sorted(set(items("beam-1m")) - ID_RESTARTS)
@@ -62,13 +75,8 @@ def main() -> None:
     # 1M is drawn before 10M, as when the slice was first made: the order fixes the draw.
     s1 = draw("beam-1m", histories_1m, rng)
     s10 = draw("beam-10m", histories_10m, rng)
-    drawn = {str(q) for q in s10["questions"]}  # type: ignore[attr-defined]
-    s10["lookback"] = sorted(
-        str(item["question_id"])
-        for hid in histories_10m
-        for item in items("beam-10m")[hid]
-        if item["question_type"] in LOOKBACK_ABILITIES and item["question_id"] not in drawn
-    )
+    for split, s in (("beam-1m", s1), ("beam-10m", s10)):
+        s["lookback"] = lookback(split, s)
     slice_ = {
         "seed": SEED,
         "dataset": "Mohammadta/BEAM 3205395e (1M), Mohammadta/BEAM-10M 9b209619 (10M)",
