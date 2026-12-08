@@ -197,3 +197,34 @@ Then, on `50a4709`, B2 three times on the 10M slice plus the 20 extra questions,
 A BM25-ranked 10-to-15-line page should therefore find about as much as layer 2's 160-line page, at about a sixth of the size. The other 18 target questions have evidence without a marker (mostly preferences stated in passing), which no listing finds; the topic search of layer 1 is what serves them.
 
 One more finding: the index's full-text search does not stem (`unicode61`), so "queries" does not match "query". Stemming would help topic searches in general, but it changes the index, so it is left for later.
+
+## 8. Result of layer 2b (cocomem #13, `f687c7f`)
+
+**The change.** `--instructions` ranks marked prompts by BM25 relevance to the topic words; prompts with no topic word follow, newest first. Its default page is about 4,000 characters (about 20 prompts) instead of about 24,000.
+
+**What ran:** the same 540 B2 runs, on `f687c7f`. All are clean, and the index contents are unchanged.
+
+| Measure | Baseline | Layer 1 | Layer 2 | Layer 2b |
+|---|---|---|---|---|
+| Score on the 40 target questions | 0.564 | 0.629 | 0.720 | 0.718: +0.154 (+0.083 to +0.224) |
+| Target runs that saw the evidence | 13 of 120 | 43 | 71 | 63 |
+| Guard: the other eight types | 0.619 | 0.598 | 0.599 | 0.592: −0.027 (−0.066 to +0.014) |
+| B2 minus A1, 10M slice | −0.089 | −0.079 | −0.059 | −0.057 |
+| Median cost per B2 run | $0.061 | $0.051 | $0.095 | $0.059 |
+| Median input tokens, 10M slice | | 30,656 | 49,962 | 35,151 |
+| The listing's share of tool output (10M / V1-M) | | | 47% / 62% | 15% / 31% |
+| LongMemEval V1-M, right of 60 (preference, of 10) | 50.0 (6.7) | 54.3 (8.3) | 51.0 (7.3) | 49.7 (6.3) |
+
+**Against section 3:**
+- The primary goal holds.
+- The cost guard is met again.
+- The guard on the other eight types holds, just.
+- LongMemEval V1-M is not met. Against layer 1, layer 2b is worse on 10 questions and better on 2 (sign test p = 0.039); four of the ten are preference questions.
+
+**Why.** In the V1-M transcripts, the listing step narrows what the agent counts as a preference. Asked for a Miami hotel:
+- With layer 1 alone, the agent searched widely ("hotel preferences view pool") and found the user's liking for a view and a hot tub from an earlier Seattle trip.
+- With the listing, it concluded there were "no standing instructions about hotels" and answered generically.
+
+Preferences on V1-M are stated in passing, without marker words. An empty or unrelated listing then reads as "no preferences".
+
+**Fix (layer 2c), wording only.** Keep the topic look-up as the main step, and widen it to what the user likes, has chosen or has done before. Present `--instructions` as a supplement for explicit standing rules, and say that preferences are often stated in passing, so an empty list does not mean there are none.
