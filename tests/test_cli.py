@@ -302,8 +302,7 @@ def test_a_cut_list_ends_with_the_command_for_the_next_page(indexed: Paths) -> N
     # Search: a cut page ends with the command for the rest, and the rest ends with none.
     hits, last_lines = follow("cocomem search wallaby --all -n 2", HIT_LINE)
     assert last_lines[0] == (
-        "Hits 1-2 of 5, best matches first. A question about every match "
-        "(how many, list all, in what order) "
+        "Hits 1-2 of 5, best matches first. An answer that depends on every match "
         "needs the other 3: cocomem search wallaby --all -n 3 --offset 2"
     )
     assert len(last_lines) == 2 and "cocomem search" not in last_lines[1]
@@ -315,8 +314,8 @@ def test_a_cut_list_ends_with_the_command_for_the_next_page(indexed: Paths) -> N
     first = "cocomem search kangaroo question --all --kind prompt --since 2026-11-01 "
     hits, last_lines = follow(first + "--sort oldest -n 8", HIT_LINE)
     assert last_lines[0] == (
-        "Hits 1-8 of 30, oldest first. A question about every match "
-        "(how many, list all, in what order) needs the other 22: "
+        "Hits 1-8 of 30, oldest first. An answer that depends on every match "
+        "needs the other 22: "
         "cocomem search 'kangaroo question' --all --kind prompt --since 2026-11-01 "
         "--sort oldest -n 22 --offset 8"
     )

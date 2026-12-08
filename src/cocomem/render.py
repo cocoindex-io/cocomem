@@ -45,8 +45,8 @@ HOOK_MAX_CHARS = 1500
 # ``cocomem read`` and says little about what is in it. The brief offers its latest turns.
 LONG_SESSION_TURNS = 200
 LATEST_TURNS = 20
-# Said when a search is cut: the hits left out matter to these questions.
-EVERY_MATCH = "A question about every match (how many, list all, in what order)"
+# Said when a search is cut: the hits left out matter to an answer that needs them all.
+EVERY_MATCH = "An answer that depends on every match"
 SEARCH_FURTHER = "To look further: cocomem search <words>. To read an item: cocomem read <address>."
 
 _TITLE_CHARS = 80
@@ -234,7 +234,7 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
             needs = f"the other {n_matches - shown_to:,}"
         else:
             listed = "newest" if result.sort == SORT_NEWEST else "oldest"
-            which = "every match" if more else f"all {total}"
+            which = "all of them" if more else f"all {total}"
             needs = f"{which}, one line each, {listed} first"
         lines.append(
             f"Hits {result.offset + 1:,}-{shown_to:,} of {total}, {order}. "

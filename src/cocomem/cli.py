@@ -162,11 +162,10 @@ def search(
         bool,
         typer.Option(
             "--instructions",
-            help="List the user's standing instructions and preferences: what they typed with "
-            "always, never, prefer, from now on, remember, every time, by default "
-            "and the like (English), newest first, one short line each, in short pages. "
-            "Words given are a topic: the prompts that match them best come first, the rest "
-            "follow.",
+            help="List the user's prompts worded as standing rules, found by English markers "
+            "(always, never, prefer, from now on, remember, every time, by default and the "
+            "like): words given are a topic, the prompts that match them best come first, the "
+            "rest follow newest first, one short line each, in short pages.",
         ),
     ] = False,
     as_json: JsonOpt = False,

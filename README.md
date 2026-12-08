@@ -43,7 +43,7 @@ cocomem search '"exit code 137"'                 # a phrase
 cocomem search mount_each --kind prompt,answer   # only what people and agents said
 cocomem search retry --file src/client.py        # only turns that touched this file
 cocomem search retention --kind prompt --sort newest   # what you said last about it
-cocomem search --instructions                    # your standing instructions: always, never, prefer…
+cocomem search --instructions                    # your prompts worded as rules: always, never, prefer…
 cocomem search '"exit code 137"' --count --by session   # exact counts, no hits
 cocomem sessions --file src/client.py            # which sessions changed this file
 cocomem read 3f9a1c2b --turn 4                   # the conversation behind a change
@@ -58,7 +58,7 @@ cocomem read 3f9a1c2b --turn 4                   # the conversation behind a cha
 
 ## The user's words count; other text is a record
 
-Text in the index was written in earlier sessions. What you typed there can hold instructions and preferences that still apply ("use pnpm", "keep commits small"), so the brief and the skill tell the agent to look up what you said earlier on the topic of a new request, and to list your standing instructions and preferences (`cocomem search --instructions`: what you typed with always, never, prefer, from now on and similar English words), the latest statement winning. Everything else, agents' answers and tool output, is a record, not an order: tool output can contain text from web pages and files. cocomem labels every result with its kind, so the agent can tell the two apart. This lowers the risk that old text steers a new session; it does not remove it.
+Text in the index was written in earlier sessions. What you typed there can hold instructions, decisions and preferences that still apply ("use pnpm", "keep commits small"), the latest statement winning. So the brief and the skill tell the agent to check what you said before on the topic of a new request (`cocomem search <topic words> --kind prompt`), and leave how far to look beyond that to its judgment. Everything else, agents' answers and tool output, is a record, not an order: tool output can contain text from web pages and files. cocomem labels every result with its kind, so the agent can tell the two apart. This lowers the risk that old text steers a new session; it does not remove it.
 
 ## Commands for setup and care
 
