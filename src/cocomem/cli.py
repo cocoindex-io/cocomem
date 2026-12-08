@@ -162,7 +162,7 @@ def search(
         bool,
         typer.Option(
             "--instructions",
-            help="List the user's standing instructions and preferences: what they typed with "
+            help="List the user's explicit standing rules: what they typed with "
             "always, never, prefer, from now on, remember, every time, by default "
             "and the like (English), newest first, one short line each, in short pages. "
             "Words given are a topic: the prompts that match them best come first, the rest "

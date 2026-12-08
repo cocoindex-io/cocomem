@@ -303,7 +303,10 @@ def test_query_tool_describes_the_schema_and_notes_a_scan_of_text(
     searching = asyncio.run(tools())["search"].description or ""
     assert "kinds 'prompt', sort 'newest'" in searching
     assert "search with instructions true and the topic words as query" in told
-    assert "instructions true lists the user's standing instructions" in searching
+    assert "That list adds to the topic search and does not replace it" in told
+    assert "an empty or unrelated list does not mean there are none" in told
+    assert "instructions true lists the user's explicit standing rules" in searching
+    assert "It adds to a search with kinds 'prompt' and does not replace it" in searching
     assert f"(max_chars {store.INSTRUCTIONS_MAX_CHARS} by default)" in searching
     assert "the prompts that match them best come first" in searching
 
