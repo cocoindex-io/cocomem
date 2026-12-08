@@ -31,7 +31,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import RUNS_DIR, read_json  # noqa: E402
+from common import FAMILY, RUNS_DIR, read_json  # noqa: E402
 
 METRICS = ("total_cost_usd", "tokens", "tool_calls", "wall_s")
 # Both places the history can be: /work/history and ~/.claude/projects.
@@ -292,6 +292,8 @@ def per_question_lines(data: Data, arms: list[str], k: int) -> list[str]:
 
 
 def main() -> None:
+    if FAMILY != "longmemeval":
+        raise SystemExit("BEAM runs use beam_report.py")
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", required=True, help="A run name, or several, comma-separated.")
     args = parser.parse_args()

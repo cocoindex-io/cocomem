@@ -20,11 +20,13 @@ BENCH_DIR = Path(os.environ.get("COCOMEM_BENCH_DIR", Path.home() / "cocomem-benc
 
 @dataclass(frozen=True)
 class Split:
-    """One LongMemEval V1 split: the same 500 questions, with more or less history."""
+    """One dataset split: a LongMemEval V1 size, or a BEAM size."""
 
-    file: str  # under data/, from huggingface.co/datasets/xiaowu0162/longmemeval-cleaned
-    sha256: str
+    # Under data/. LongMemEval: from huggingface.co/datasets/xiaowu0162/longmemeval-cleaned.
+    file: str
+    sha256: str  # of ``file``; BEAM's parquet files are checked by beam_extract.py
     work: str  # the work folder under BENCH_DIR
+    family: str = "longmemeval"  # or "beam" (specs/beam_plan.md)
 
 
 SPLITS = {
@@ -40,22 +42,28 @@ SPLITS = {
         "9d79e5524794a2e6900a3aa9cb7d9152c5a3e8319c9a87c25494ba1eacee495f",
         "work-m",
     ),
+    # BEAM: one long conversation per history, 20 questions on each (specs/beam_plan.md).
+    "beam-1m": Split("beam", "", "work-beam-1m", family="beam"),
+    "beam-10m": Split("beam", "", "work-beam-10m", family="beam"),
 }
 # Every script works on one split, chosen with COCOMEM_BENCH_SPLIT (default s).
 SPLIT = os.environ.get("COCOMEM_BENCH_SPLIT", "s")
 if SPLIT not in SPLITS:
     raise SystemExit(f"COCOMEM_BENCH_SPLIT must be one of {sorted(SPLITS)}, not {SPLIT!r}")
+FAMILY = SPLITS[SPLIT].family
 DATASET = BENCH_DIR / "data" / SPLITS[SPLIT].file
 DATASET_SHA256 = SPLITS[SPLIT].sha256
 # The slice's questions, one file each, written by extract_items.py. Loading the M file
 # whole takes a minute and many GB, so the scripts read these when they exist.
 ITEMS_DIR = BENCH_DIR / "data" / f"items-{SPLIT}"
 WORK_DIR = BENCH_DIR / SPLITS[SPLIT].work
+# BEAM only: each history's messages in order, written by beam_extract.py.
+CONVERSATIONS_DIR = BENCH_DIR / "data" / f"conversations-{SPLIT}"
 RUNS_DIR = BENCH_DIR / "runs"
 VENV = BENCH_DIR / "venv"
 TOKEN_FILE = BENCH_DIR / "oauth-token"
-SLICE_FILE = HERE / "slice.json"
-PROMPTS_DIR = HERE / "prompts"
+SLICE_FILE = HERE / ("slice-beam.json" if FAMILY == "beam" else "slice.json")
+PROMPTS_DIR = HERE / "prompts" / "beam" if FAMILY == "beam" else HERE / "prompts"
 
 # a0 no history; a1 raw files, a2 cocomem, both named in the prompt; b1 raw files and
 # b2 cocomem installed, both out of the box. See run.ARM_SPECS.
@@ -104,7 +112,15 @@ LAYOUTS = {
 SESSION_NAMESPACE = uuid.UUID("6f1d3c52-0b0e-4c55-9a43-7f3f6f0f5a11")
 
 
+def history_id(item: dict[str, Any]) -> str:
+    """The history a question is asked on. LongMemEval gives each question its own;
+    a BEAM conversation is the history of all 20 of its questions."""
+    return str(item.get("history_id") or item["question_id"])
+
+
 def load_dataset() -> list[dict[str, Any]]:
+    if FAMILY != "longmemeval":
+        raise SystemExit("BEAM scripts read the items written by beam_extract.py")
     with DATASET.open(encoding="utf-8") as f:
         data: list[dict[str, Any]] = json.load(f)
     return data
@@ -122,7 +138,11 @@ def items_by_id(ids: list[str]) -> dict[str, dict[str, Any]]:
 
 
 def load_slice() -> dict[str, Any]:
+    """The slice of the current split: ``questions`` and ``pilot``, lists of question ids."""
     data: dict[str, Any] = json.loads(SLICE_FILE.read_text(encoding="utf-8"))
+    if FAMILY == "beam":
+        split_slice: dict[str, Any] = data[SPLIT]
+        return split_slice
     return data
 
 

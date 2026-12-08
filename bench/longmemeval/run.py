@@ -42,6 +42,7 @@ from common import (  # noqa: E402
     SPLIT,
     VENV,
     WORK_DIR,
+    history_id,
     items_by_id,
     load_slice,
     read_json,
@@ -133,8 +134,11 @@ def expected_skills(arm: str) -> set[str]:
 
 
 def question_prompt(item: dict[str, Any]) -> str:
+    # LongMemEval dates the question; BEAM gives the conversation's latest date.
     return _prompt("question.md").format(
-        question_date=item["question_date"], question=item["question"]
+        question_date=item.get("question_date"),
+        conversation_date=item.get("conversation_date"),
+        question=item["question"],
     )
 
 
@@ -310,14 +314,14 @@ class IndexChangedError(Exception):
     """The run's cocomem index was rebuilt while the run used it; the run is not a result."""
 
 
-def index_state(qid: str, arm: str) -> tuple[bool, float] | None:
+def index_state(hid: str, arm: str) -> tuple[bool, float] | None:
     """Whether the arm's index is being built, and when its check was written."""
     spec = ARM_SPECS[arm]
     if not (spec.cocomem and spec.layout):
         return None
     name = LAYOUTS[spec.layout].index_name
-    check = WORK_DIR / qid / f"{name}.json"
-    building = (WORK_DIR / qid / f"{name}.building").exists()
+    check = WORK_DIR / hid / f"{name}.json"
+    building = (WORK_DIR / hid / f"{name}.building").exists()
     return building, check.stat().st_mtime if check.exists() else 0.0
 
 
@@ -335,7 +339,8 @@ def run_one(
     arm: str, item: dict[str, Any], out: Path, args: argparse.Namespace, token: str
 ) -> dict[str, Any]:
     qid = item["question_id"]
-    before = index_state(qid, arm)
+    hid = history_id(item)
+    before = index_state(hid, arm)
     if before is not None and before[0]:
         raise IndexChangedError(f"{arm} {qid}: its index is being built")
     for name in ("home", "cwd"):
@@ -347,10 +352,10 @@ def run_one(
     sb = Sandbox(
         home=out / "home",
         cwd=out / "cwd",
-        history=WORK_DIR / qid / layout.host_subpath if layout else None,
+        history=WORK_DIR / hid / layout.host_subpath if layout else None,
         history_at=layout.mount_at if layout else "",
         history_files=layout.bind_files if layout else False,
-        cocomem_dir=WORK_DIR / qid / layout.index_name if layout and spec.cocomem else None,
+        cocomem_dir=WORK_DIR / hid / layout.index_name if layout and spec.cocomem else None,
         env={"CLAUDE_CODE_OAUTH_TOKEN": token},
     )
     if spec.out_of_box and spec.cocomem:
@@ -387,7 +392,7 @@ def run_one(
         # Keep the transcript as an attempt; with no result.json, a resume runs it again.
         set_aside(out)
         raise AccountError(f"{account_errors[0]}: {str(result.get('result') or '')[:200]}")
-    after = index_state(qid, arm)
+    after = index_state(hid, arm)
     if after != before:
         set_aside(out)
         raise IndexChangedError(f"{arm} {qid}: its index was rebuilt during the run")
@@ -399,6 +404,7 @@ def run_one(
     record = {
         "question_id": qid,
         "question_type": item["question_type"],
+        "history_id": hid,
         "split": SPLIT,
         "arm": arm,
         "status": status,
@@ -467,16 +473,17 @@ def main() -> None:
     items = items_by_id(ids)
     token = oauth_token()
     for qid in ids:
+        hid = history_id(items[qid])
         if (
-            not (WORK_DIR / qid / "conversion.json").exists()
-            or not read_json(WORK_DIR / qid / "conversion.json")["ok"]
+            not (WORK_DIR / hid / "conversion.json").exists()
+            or not read_json(WORK_DIR / hid / "conversion.json")["ok"]
         ):
-            raise SystemExit(f"{qid}: convert it first")
+            raise SystemExit(f"{qid}: convert {hid} first")
         for arm in arms:
             spec = ARM_SPECS[arm]
             if spec.cocomem and spec.layout:
                 name = LAYOUTS[spec.layout].index_name
-                check = WORK_DIR / qid / f"{name}.json"
+                check = WORK_DIR / hid / f"{name}.json"
                 if not check.exists() or not read_json(check)["ok"]:
                     raise SystemExit(f"{qid}: build its {spec.layout} index first")
 

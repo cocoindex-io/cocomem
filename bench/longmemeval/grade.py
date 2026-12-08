@@ -26,7 +26,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import RUNS_DIR, items_by_id, read_json, write_json  # noqa: E402
+from common import FAMILY, RUNS_DIR, items_by_id, read_json, write_json  # noqa: E402
 from sandbox import CLAUDE_IN_SANDBOX, Sandbox, oauth_token  # noqa: E402
 
 _PLAIN = (
@@ -111,6 +111,8 @@ def call_judge(prompt: str, args: argparse.Namespace, token: str) -> dict[str, A
 
 
 def main() -> None:
+    if FAMILY != "longmemeval":
+        raise SystemExit("BEAM runs use beam_grade.py")
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", required=True)
     parser.add_argument("--judge-model", default="claude-opus-5-5")

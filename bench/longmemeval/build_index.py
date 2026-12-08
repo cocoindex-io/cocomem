@@ -29,7 +29,17 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import LAYOUTS, WORK_DIR, Layout, load_slice, read_json, write_json  # noqa: E402
+from common import (  # noqa: E402
+    FAMILY,
+    LAYOUTS,
+    WORK_DIR,
+    Layout,
+    history_id,
+    items_by_id,
+    load_slice,
+    read_json,
+    write_json,
+)
 from sandbox import Sandbox  # noqa: E402
 
 COUNT_SQL = (
@@ -45,7 +55,7 @@ def write_settings(index_dir: Path, layout: Layout) -> None:
 
     save_settings(
         Paths(home=index_dir),
-        Settings(sources=[Source(name="lme", agent="claude-code", root=layout.source_root)]),
+        Settings(sources=[Source(name="history", agent="claude-code", root=layout.source_root)]),
     )
 
 
@@ -147,6 +157,9 @@ def main() -> None:
     layout = LAYOUTS[args.layout]
     s = load_slice()
     ids = args.ids.split(",") if args.ids else (s["pilot"] if args.pilot else s["questions"])
+    if FAMILY == "beam":
+        # Questions of one conversation share its history, so its index is built once.
+        ids = sorted({history_id(item) for item in items_by_id(ids).values()})
     failed = 0
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         reports = pool.map(lambda q: build(q, layout), ids)
