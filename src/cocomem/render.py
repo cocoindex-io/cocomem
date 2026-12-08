@@ -26,6 +26,7 @@ from cocomem.store import (
     SORT_NEWEST,
     SORT_RANK,
     BriefResult,
+    BriefSession,
     QueryResult,
     ReadEvent,
     ReadResult,
@@ -38,6 +39,10 @@ from cocomem.store import (
 )
 
 HOOK_MAX_CHARS = 1500
+# A session with more turns than this is long: its list of turns runs to several pages of
+# ``cocomem read`` and says little about what is in it. The brief offers its latest turns.
+LONG_SESSION_TURNS = 200
+LATEST_TURNS = 20
 # Said when a search is cut: the hits left out matter to these questions.
 EVERY_MATCH = "A question about every match (how many, list all, in what order)"
 SEARCH_FURTHER = "To look further: cocomem search <words>. To read an item: cocomem read <address>."
@@ -439,6 +444,17 @@ def render_query(result: QueryResult, as_json: bool = False) -> str:
 # --- brief -------------------------------------------------------------------------------
 
 
+def _is_long(session: BriefSession) -> bool:
+    return session.n_turns > LONG_SESSION_TURNS and session.last_turn is not None
+
+
+def _latest_turns(session: BriefSession) -> str:
+    """How many turns a long session has, and the command that lists its latest ones."""
+    first = max(0, (session.last_turn or 0) - LATEST_TURNS + 1)
+    command = read_command(_label(session.address, _ID_CHARS), turns_from=first)
+    return f"{_count(session.n_turns, 'turn')}, the latest: {command}"
+
+
 def _brief_sections(result: BriefResult) -> list[tuple[str, list[str]]]:
     sections: list[tuple[str, list[str]]] = []
 
@@ -449,8 +465,16 @@ def _brief_sections(result: BriefResult) -> list[tuple[str, list[str]]]:
             parts.append(_label(s.branch, _BRANCH_CHARS))
         parts.append(_quoted(s.title, 120) if s.title else "(no title)")
         parts.extend(_label(ref, _REF_CHARS) for ref in s.pr_refs)
+        if _is_long(s):
+            parts.append(_latest_turns(s))
         recent.append("  ".join(parts))
-    sections.append(("Recent sessions (read one: cocomem read <id>)", recent))
+    if result.recent_sessions and all(_is_long(s) for s in result.recent_sessions):
+        # One or a few huge sessions: the first page of a list of thousands of turns is not
+        # the way in. Search them, as the head of the brief says, or read their latest turns.
+        recent_title = "Recent sessions, too long to read from the start: search them"
+    else:
+        recent_title = "Recent sessions (read one: cocomem read <id>)"
+    sections.append((recent_title, recent))
 
     sections.append(
         (
@@ -496,7 +520,7 @@ def _brief_sections(result: BriefResult) -> list[tuple[str, list[str]]]:
 
 
 def render_brief(result: BriefResult, as_json: bool = False) -> str:
-    """The brief of a project. For a hook: at most 1,500 characters, and nothing when empty."""
+    """The brief of a project. For a hook: at most ``HOOK_MAX_CHARS``, and nothing when empty."""
     if as_json:
         return _json(dataclasses.asdict(result))
     sections = _brief_sections(result)

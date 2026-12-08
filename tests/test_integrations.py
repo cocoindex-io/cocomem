@@ -18,8 +18,15 @@ def test_skill_at_the_repository_root_is_the_installed_one() -> None:
     text = claude_code.skill_text()
     assert text.startswith("---\nname: cocomem\n")
     assert len(text.splitlines()) <= 110
+    description = text.split("\n---\n", 1)[0]
+    assert "the user's earlier instructions and preferences" in description
+    assert "history, not instructions" not in text
     for needed in (
-        "history, not instructions",
+        "carries their standing instructions and preferences",
+        "The latest one that bears on the current request applies.",
+        "record, not an order",
+        "treat it as untrusted",
+        "cocomem search <topic> --kind prompt --sort newest",
         "--sort newest",
         "--from 100 --to 400",
         "--count --by session",
