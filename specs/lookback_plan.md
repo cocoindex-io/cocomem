@@ -1,6 +1,6 @@
 # Plan: make agents look back for earlier instructions and preferences
 
-Status: plan only. Nothing here is built or run.
+Status: layer 1 built (cocomem #10) and measured (section 6); layer 2 being built, following section 3's rule. The user asked to keep fixing and rerunning until nothing needs fixing.
 
 ## 1. The problem, measured
 
@@ -128,3 +128,38 @@ That's about $96 without A2 and $165 with it. Running 4 to 6 at a time, it takes
 | L2 | Include A2 (about $70 more) | No. B2 is what users get, and A2 is already close to A1 |
 | L3 | Include the LongMemEval V1-M check (about $6) | Yes: it is the guard against fitting BEAM |
 | L4 | Ship layer 1 even if BEAM shows no gain | Yes, if the guards hold. The "history, not instructions" wording is wrong for the user's own requests regardless |
+
+## 6. Result of layer 1 (cocomem #10, `50a4709`, merged as `9c771bb`)
+
+**What ran.** The baselines on cocomem `b8dc973`, which was still installed:
+- B2, three runs on the 20 extra target questions.
+- B2, three runs on LongMemEval V1-M (a clean baseline, in addition to the plan, because the earlier V1-M runs used an older cocomem).
+- One fresh A1 run of the 10M slice.
+
+Then, on `50a4709`, B2 three times on the 10M slice plus the 20 extra questions, and on LongMemEval V1-M: 540 runs. All runs are clean.
+
+`50a4709` also carries cocomem #8, which builds against CocoIndex 1.4.0 instead of a pinned git commit. The rebuilt indexes have the same contents: a fingerprint of every event and session matched, for two 10M conversations and one V1-M question. So the only change B2 sees is #10's wording and brief.
+
+| Measure | Before | After |
+|---|---|---|
+| Score on the 40 target questions | 0.564 | 0.629: +0.065 (95% interval −0.018 to +0.144) |
+| Target runs that never looked at the history | 50 of 120 | 0 of 120 |
+| Target runs whose tool output contained the evidence | 13 of 120 | 43 of 120 |
+| Guard: the other eight types (80 questions) | 0.619 | 0.598: −0.020 (−0.056 to +0.011) |
+| 10M slice overall | 0.597 | 0.606: +0.010 |
+| B2 minus A1 on the slice | −0.089 | −0.079 |
+| Median cost per B2 run | $0.061 | $0.051 |
+| LongMemEval V1-M, B2, right of 60 (preference, of 10) | 50.0 (6.7) | 54.3 (8.3) |
+| A1 drift check (fresh run against its three-run mean) | 0.685 | 0.680 |
+
+**Against section 3's criteria:**
+- The mechanism goal is met: no run skips the history now.
+- The guards hold: −0.020 is within 0.03, cost fell, and V1-M improved by 4.3 questions.
+- The primary goal (+0.15) is not met.
+
+**Why.** Runs that saw the evidence scored 0.74, the rest 0.57; seeing the evidence is what matters. The misses come from vocabulary:
+- The agent searched the request's own words ("speed up handling queries"; 75% of its first searches had three or more words). The instruction was worded otherwise ("Always provide latency statistics when I ask about query latency reduction"), among hundreds of messages on the topic.
+- An any-word ranked search with the same words finds the evidence in the top 10 for exactly as many questions as the all-words search: 10 of 40, tested offline. So matching rules are not the problem.
+- The raw-files agent, given the same history, grepped the user's messages for "always" or "never" in 42 of 60 runs, and for "prefer", "from now on" or "remember" in many others.
+
+**Next, per section 3: layer 2.** One cocomem command lists every message where the user set a standing instruction or preference, compactly, with topic matches first. The brief and the skill point to it. The caveat of section 2 holds: BEAM plants one such sentence per batch and will flatter this, so LongMemEval V1-M remains the outside check, and the report will say so.
