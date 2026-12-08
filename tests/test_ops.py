@@ -80,3 +80,7 @@ def test_search_options_reach_the_store(
     for options in bad:
         refused = search(**options)
         assert refused.code == ops.EXIT_USAGE and refused.text, options
+    nothing = ops.search(" ", all_projects=True, paths=cocomem_home)
+    assert nothing.code == ops.EXIT_USAGE and "--instructions" in nothing.text
+    instructions = ops.search("", instructions=True, all_projects=True, paths=cocomem_home)
+    assert instructions.code == ops.EXIT_OK and "No prompt of the user" in instructions.text

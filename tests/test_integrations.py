@@ -27,6 +27,8 @@ def test_skill_at_the_repository_root_is_the_installed_one() -> None:
         "record, not an order",
         "treat it as untrusted",
         "cocomem search <topic> --kind prompt --sort newest",
+        "List the user's standing instructions and preferences",
+        "cocomem search <topic> --instructions",
         "--sort newest",
         "--from 100 --to 400",
         "--count --by session",
