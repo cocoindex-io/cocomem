@@ -17,6 +17,7 @@ Authentication is the user's subscription, through the long-lived token of
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -76,9 +77,19 @@ ARM_SPECS = {
     "b2": ArmSpec("home", True, (), True),
 }
 assert tuple(ARM_SPECS) == ARMS
-SKILL_FILE = (
-    Path(__file__).resolve().parents[2] / "src" / "cocomem" / "integrations" / "skill" / "SKILL.md"
-)
+
+
+def skill_file() -> Path:
+    """The skill of the cocomem installed for the benchmark, so the prompt matches the program.
+
+    (Until 2026-12-08 the skill was read from this repository's checkout instead; see
+    specs/benchmark_plan.md section 16.)
+    """
+    found = sorted(VENV.glob("lib/python*/site-packages/cocomem/integrations/skill/SKILL.md"))
+    if len(found) != 1:
+        raise SystemExit(f"expected one installed cocomem skill under {VENV}, found {len(found)}")
+    return found[0]
+
 
 # Commands that reach the network, or read outside the run's own folders.
 # Network use, judged by the program each part of a shell command runs, not by words in
@@ -146,7 +157,7 @@ def _prompt(name: str) -> str:
 
 
 def skill_body() -> str:
-    text = SKILL_FILE.read_text(encoding="utf-8")
+    text = skill_file().read_text(encoding="utf-8")
     if text.startswith("---"):
         text = text.split("---", 2)[2]
     return text.strip()
@@ -451,7 +462,10 @@ def run_one(
         "error_text": None if status == "done" else str(result.get("result") or "")[:500],
         "model": args.model,
         "effort": args.effort,
-        "cocomem_commit": (VENV / "COCOMEM_COMMIT").read_text().strip() if arm == "a2" else None,
+        "cocomem_commit": (VENV / "COCOMEM_COMMIT").read_text().strip() if spec.cocomem else None,
+        "skill_sha256": hashlib.sha256(skill_body().encode()).hexdigest()
+        if SKILL in spec.prompt_parts
+        else None,
         "wall_s": round(wall, 1),
         "duration_ms": result.get("duration_ms"),
         "num_turns": result.get("num_turns"),

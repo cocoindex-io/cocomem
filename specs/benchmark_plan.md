@@ -22,6 +22,8 @@ Three runs of every question and arm, cocomem `5d3b03a` (pull request #5), Sonne
 - **Judge.** I hand-checked the verdicts behind the one consistent V1-M difference and one split question (9 verdicts). One is wrong: a strict fail on a preference answer that uses both items the rubric names (`0a34ad58`, A2, run 3).
 - **Size:** 45.7M tokens, $37 for the agents and $9 for the judge at Claude Code's API-price estimate; about 70 minutes at 6 runs at a time.
 
+**A deviation found afterwards.** In every run on cocomem `5d3b03a` (the three LongMemEval runs and the BEAM pilot and slice), A2's prompt carried the skill text of the older `223c2a7`, read from this repository's checkout. It lacks the two sentences PR #5 added: how to read the cut-off line of `search`, and `read --turns-from`. B2 had the right text, from the installed cocomem. The effect is not measured; it may explain part of why A2 paged on less often than B2 in BEAM (5 of 90 runs with a cut search at 10M, against 12 of 73). Since 2026-12-08 the runner takes the skill from the installed cocomem and records its sha256 in each result.
+
 The single runs below used cocomem `223c2a7` and, in the B arms, the read-only history folder (section 16). Their numbers stand as recorded, but the table above supersedes them.
 
 ## V1-S status and results (single run)
