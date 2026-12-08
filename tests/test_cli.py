@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -237,6 +240,97 @@ def test_search_counts(indexed: Paths) -> None:
     assert [g["count"] for g in as_json["groups"]] == [3, 2]
     assert json.loads(count("--json")) == {"count": 5, "other_projects_hits": None}
     assert cocomem("search", "--all", "wallaby", "--count", "--by", "month").returncode == 2
+
+
+THIRD = "c0ffee00-cccc-4222-8333-444444444444"
+HIT_LINE = re.compile(r"^[0-9a-f]{8}:\d+  ")
+TURN_LINE = re.compile(r"^  (\d+)  [0-9a-f]{8}:\d+  ")
+
+
+def printed(command: str) -> list[str]:
+    """The lines a printed ``cocomem`` command prints, run with the words a shell would pass."""
+    words = shlex.split(command)
+    assert words[0] == "cocomem"
+    result = runner.invoke(app, words[1:])
+    assert result.exit_code == 0, result.output
+    return result.stdout.splitlines()
+
+
+def follow(command: str, item: re.Pattern[str]) -> tuple[list[str], list[str]]:
+    """Run a command, then the command its output ends with, until it ends with none.
+
+    Returns the lines that match ``item``, and the last line of each page.
+    """
+    items: list[str] = []
+    last_lines: list[str] = []
+    for _ in range(50):
+        lines = printed(command)
+        items += [line for line in lines if item.match(line)]
+        last_lines.append(lines[-1])
+        if "Next page: " not in lines[-1]:
+            return items, last_lines
+        command = lines[-1].split("Next page: ", 1)[1]
+    raise AssertionError("the next pages do not end")
+
+
+def test_a_cut_list_ends_with_the_command_for_the_next_page(indexed: Paths) -> None:
+    conn = sqlite3.connect(indexed.store_db, isolation_level=None)
+    add_session(
+        conn,
+        THIRD,
+        [Ev("prompt", f"kangaroo question {n}") for n in range(30)],
+        started_at="2026-11-25T10:00:00Z",
+    )
+    conn.close()
+
+    # Search: each page ends with the command for the next one, and the last page does not.
+    hits, last_lines = follow("cocomem search wallaby --all -n 2", HIT_LINE)
+    assert last_lines[:2] == [
+        "Hits 1-2 of 5. Next page: cocomem search wallaby --all -n 2 --offset 2",
+        "Hits 3-4 of 5. Next page: cocomem search wallaby --all -n 2 --offset 4",
+    ]
+    assert len(last_lines) == 3 and HIT_LINE.match(last_lines[2]) is None
+    whole = printed("cocomem search wallaby --all")
+    assert hits == [line for line in whole if HIT_LINE.match(line)] and len(hits) == 5
+    assert "Next page" not in "\n".join(whole) and "Hits" not in "\n".join(whole)
+
+    # The words, the filters and the order are all in the command.
+    first = "cocomem search kangaroo question --all --kind prompt --since 2026-11-01 "
+    hits, last_lines = follow(first + "--sort oldest -n 8", HIT_LINE)
+    assert last_lines[0] == (
+        "Hits 1-8 of 30, oldest first. Next page: cocomem search 'kangaroo question' --all "
+        "--kind prompt --since 2026-11-01 --sort oldest -n 8 --offset 8"
+    )
+    assert [line.split()[0] for line in hits] == [f"{THIRD[:8]}:{n}" for n in range(30)]
+    # A query that starts with "-" comes after "--", so it is not read as an option.
+    hits, last_lines = follow("cocomem search --all -- -kangaroo", HIT_LINE)
+    assert last_lines[0].endswith("Next page: cocomem search --all --offset 10 -- -kangaroo")
+    assert len(set(hits)) == 30
+
+    # A shell runs the command as it is printed.
+    command = last_lines[0].split("Next page: ", 1)[1]
+    bin_dir = str(Path(sys.executable).parent)  # where this checkout's cocomem is installed
+    env = {**os.environ, "PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")}
+    shell = subprocess.run(
+        ["bash", "-c", command], capture_output=True, text=True, env=env, timeout=120
+    )
+    assert shell.returncode == 0, shell.stderr
+    assert shell.stdout.splitlines() == printed(command)
+
+    # The turns of a session: the list stops at --max-chars, and goes on with --turns-from.
+    turns, last_lines = follow(f"cocomem read {THIRD[:8]} --max-chars 500", TURN_LINE)
+    numbers = [int(found.group(1)) for line in turns if (found := TURN_LINE.match(line))]
+    assert numbers == list(range(30))
+    assert len(last_lines) > 2 and "Next page" not in last_lines[-1]
+    first_page = re.fullmatch(
+        rf"Turns 0-(\d+) of 30\. Next page: cocomem read {THIRD} --turns-from (\d+) "
+        r"--max-chars 500",
+        last_lines[0],
+    )
+    assert first_page is not None
+    assert int(first_page.group(2)) == int(first_page.group(1)) + 1
+    refused = runner.invoke(app, ["read", THIRD[:8], "--turns-from", "3", "--turn", "3"])
+    assert refused.exit_code == 2 and "--turns-from" in refused.output
 
 
 def test_query_says_when_it_reads_all_the_text(indexed: Paths) -> None:

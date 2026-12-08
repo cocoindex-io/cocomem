@@ -617,16 +617,17 @@ cocomem search <query>... [--project P | --all] [--kind K[,K...]] [--since 7d | 
   ```
 
   The address is `<session prefix>:<seq>`. The snippet comes from FTS5 `snippet()`, 24 tokens. `--json` returns the same fields plus `block`, `turn` and the full `session_id`.
+- **A cut list says so.** When more events match than the page shows, the last line gives the number of matches and the exact command for the next page: `Hits 1-20 of 48. Next page: cocomem search hike --all --kind prompt,answer -n 20 --offset 20`. The command repeats the query and every filter of this one. By rank, its `-n` is cut so that the page does not reach past the 1,000-row window. A complete list, or its last page, has no such line, so an agent can tell the two apart. `--json` has the command as `continuation`.
 
 **read.**
 
 ```
 cocomem read <session>[:<seq>] [--around N] [--turn T] [--from A] [--to B] [--kind K[,K...]]
-             [--source NAME] [--max-chars 8000] [--event-chars 2000] [--raw]
+             [--source NAME] [--max-chars 8000] [--event-chars 2000] [--raw] [--turns-from T]
 ```
 
 - With `:<seq>`, the default is `--around 3`: the record and three records on each side.
-- With only a session, the default is the session header and the list of its turns (turn number, time, first line of the prompt).
+- With only a session, the default is the session header and the list of its turns (turn number, time, first line of the prompt). The list has the same `--max-chars` budget as records, and its first turn is always listed. When it is cut, its last line gives the number of turns and the command that continues: `Turns 0-52 of 19,284. Next page: cocomem read <session> --turns-from 53`, with the same `--source` and `--max-chars`. `--turns-from T` starts the list at turn T; it takes no range, `--kind` or `--raw`.
 - Each event is printed with its address, kind, tool and time. An event's text is cut at `--event-chars`, with a note of how much was left out.
 - Every form of range is first turned into a first and a last line number: `:<seq> --around N` is `seq − N` to `seq + N`; `--turn T` is that turn's `first_seq` to `last_seq`; `--from A` without `--to` ends at the last line of the session.
 - A record is printed whole or not at all. The first record of the range is always printed. Before each later record, if the output so far plus that record would pass `--max-chars`, output stops and prints the command that continues: `cocomem read <session> --from <seq of that record> --to <last line of the range>`, with the same `--kind`, `--source`, `--max-chars`, `--event-chars` and `--raw`. That command covers exactly the rest of this range in the same mode, and it starts at a later record, so following it always moves forward and ends.

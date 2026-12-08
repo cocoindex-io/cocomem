@@ -338,7 +338,9 @@ def test_search_pages_cover_the_window_once(cocomem_home: Paths, conn: sqlite3.C
         assert kinds == ["prompt"] * 50 + ["injected"] * 100
 
         first_page = store.search(reader, "quokka", scope=Scope(), limit=10)
-        assert "Hits 1-10 of 150. Next page: --offset 10" in render.render_search(first_page)
+        assert render.render_search(first_page).splitlines()[-1] == (
+            "Hits 1-10 of 150. Next page: cocomem search quokka --all --offset 10"
+        )
         past_the_end = store.search(reader, "quokka", scope=Scope(), limit=10, offset=150)
         assert past_the_end.hits == []
         assert "No more hits" in render.render_search(past_the_end)
@@ -437,7 +439,9 @@ def test_search_sorted_by_time_pages_through_every_match(
         # By rank, the same query stops at the window, and says how to go past it.
         ranked = store.search(reader, "numbat", scope=Scope())
         assert (ranked.total, ranked.total_in_window, ranked.sort) == (None, 1000, "rank")
-        assert "Hits 1-10 of 1,000+. Next page: --offset 10" in render.render_search(ranked)
+        assert render.render_search(ranked).splitlines()[-1] == (
+            "Hits 1-10 of 1,000+. Next page: cocomem search numbat --all --offset 10"
+        )
         with pytest.raises(store.SearchWindowExceeded) as failure:
             store.search(reader, "numbat", scope=Scope(), offset=1000)
         assert "--sort newest" in str(failure.value)
@@ -445,7 +449,10 @@ def test_search_sorted_by_time_pages_through_every_match(
         first_page = store.search(reader, "numbat", scope=Scope(), sort="newest", limit=3)
         text = render.render_search(first_page)
         assert text.splitlines()[0].startswith(f"{sid(3)[:8]}:149  answer  ")
-        assert text.splitlines()[-1] == "Hits 1-3 of 1,250, newest first. Next page: --offset 3"
+        assert text.splitlines()[-1] == (
+            "Hits 1-3 of 1,250, newest first. "
+            "Next page: cocomem search numbat --all --sort newest -n 3 --offset 3"
+        )
         as_json = json.loads(render.render_search(first_page, as_json=True))
         assert (as_json["sort"], as_json["total"], len(as_json["hits"])) == ("newest", 1250, 3)
         last_page = store.search(
@@ -475,6 +482,158 @@ def test_search_sorted_by_time_pages_through_every_match(
         with pytest.raises(store.BadArgument) as bad_sort:
             store.search(reader, "numbat", scope=Scope(), sort="latest")
         assert "rank, newest, oldest" in str(bad_sort.value)
+
+
+def parse_search_command(command: str, here: str | None) -> tuple[str, dict[str, Any]]:
+    """The arguments of ``store.search`` that a printed ``cocomem search`` command stands for.
+
+    It reads the words as the CLI does: the words that are not options, joined, are the
+    query. ``here`` is the project of the directory the command runs in.
+    """
+    words = shlex.split(command)
+    assert words[:2] == ["cocomem", "search"]
+    rest = words[2:]
+    query: list[str] = []
+    scope = Scope(project=here)
+    options: dict[str, Any] = {}
+    numbers = {"--from": "from_seq", "--to": "to_seq", "-n": "limit", "--offset": "offset"}
+    strings = {
+        "--session": "session",
+        "--since": "since",
+        "--until": "until",
+        "--file": "file",
+        "--tool": "tool",
+        "--sort": "sort",
+    }
+    while rest:
+        word = rest.pop(0)
+        if word == "--":
+            query += rest
+            break
+        if word == "--all":
+            scope.project = None
+        elif word == "--project":
+            scope.project, scope.project_given = rest.pop(0), True
+        elif word == "--source":
+            scope.source = rest.pop(0)
+        elif word == "--kind":
+            options["kinds"] = rest.pop(0).split(",")
+        elif word == "--fts":
+            options["fts_syntax"] = True
+        elif word in numbers:
+            options[numbers[word]] = int(rest.pop(0))
+        elif word in strings:
+            options[strings[word]] = rest.pop(0)
+        else:
+            assert not word.startswith("-"), word
+            query.append(word)
+    if "session" in options:
+        scope.project = None  # as the CLI does: a session is searched in every project
+    options["scope"] = scope
+    return " ".join(query), options
+
+
+def follow_search(
+    reader: store.Reader, query: str, here: str | None = None, **options: Any
+) -> list[store.SearchResult]:
+    """Run a search, then exactly the command each page ends with, until none is printed."""
+    pages = [store.search(reader, query, **options)]
+    while pages[-1].continuation is not None:
+        assert len(pages) < 100, "the next pages do not end"
+        last_line = render.render_search(pages[-1]).splitlines()[-1]
+        assert last_line.endswith(f". Next page: {pages[-1].continuation}")
+        next_query, next_options = parse_search_command(pages[-1].continuation, here)
+        pages.append(store.search(reader, next_query, **next_options))
+    assert "Next page" not in render.render_search(pages[-1])
+    return pages
+
+
+def hits_of(pages: list[store.SearchResult]) -> list[tuple[str, str, int, int]]:
+    return [(h.source, h.session_id, h.seq, h.block) for page in pages for h in page.hits]
+
+
+def test_a_cut_search_ends_with_the_command_for_the_next_page(
+    cocomem_home: Paths, conn: sqlite3.Connection
+) -> None:
+    add_more_matches_than_the_window(conn)
+    everywhere = Scope()
+
+    with store.open_reader(cocomem_home) as reader:
+
+        def next_page(query: str, **options: Any) -> str | None:
+            options.setdefault("scope", everywhere)
+            return store.search(reader, query, **options).continuation
+
+        # By rank, the pages end at the window. The last page is shorter, so that its
+        # command is not refused for reaching past it.
+        ranked = follow_search(reader, "numbat", scope=everywhere, limit=300)
+        assert [len(page.hits) for page in ranked] == [300, 300, 300, 100]
+        assert ranked[2].continuation == "cocomem search numbat --all -n 100 --offset 900"
+        assert len(set(hits_of(ranked))) == 1000
+        assert next_page("numbat", limit=15, offset=980) == (
+            "cocomem search numbat --all -n 5 --offset 995"
+        )
+        # In time order, they go through every match.
+        newest = follow_search(reader, "numbat", scope=everywhere, sort="newest", limit=400)
+        assert len(set(hits_of(newest))) == 1250
+
+        # The filters of the first search are in every command.
+        filtered = follow_search(
+            reader,
+            "numbat",
+            here=APP,
+            scope=Scope(project=APP, project_given=True, source="claude"),
+            kinds=["prompt", "answer"],
+            since="2026-11-01",
+            until="2027-01-01",
+            sort="oldest",
+            limit=200,
+        )
+        assert filtered[0].continuation == (
+            "cocomem search numbat --project github.com/acme/app --kind prompt,answer "
+            "--since 2026-11-01 --until 2027-01-01 --source claude --sort oldest -n 200 "
+            "--offset 200"
+        )
+        assert len(set(hits_of(filtered))) == 700
+        in_range = follow_search(
+            reader,
+            "numbat",
+            scope=everywhere,
+            session=sid(2)[:8],
+            from_seq=10,
+            to_seq=99,
+            tool="Bash",
+            limit=30,
+        )
+        assert in_range[0].continuation == (
+            f"cocomem search numbat --session {sid(2)[:8]} --from 10 --to 99 --tool Bash "
+            "-n 30 --offset 30"
+        )
+        assert sorted(seq for _, _, seq, _ in hits_of(in_range)) == list(range(10, 100))
+        # The project of the current directory needs no flag: the command runs there too.
+        assert next_page("numbat", scope=Scope(project=APP)) == "cocomem search numbat --offset 10"
+
+        # The query is one argument, quoted for a shell. One that starts with "-" goes
+        # after "--", where it cannot be read as an option.
+        assert next_page('"numbat sighting"') == (
+            "cocomem search '\"numbat sighting\"' --all --offset 10"
+        )
+        assert next_page("-numbat") == "cocomem search --all --offset 10 -- -numbat"
+        assert next_page("numbat NOT log", fts_syntax=True) == (
+            "cocomem search 'numbat NOT log' --all --offset 10 --fts"
+        )
+        dashed = follow_search(reader, "-numbat elsewhere", scope=everywhere, limit=40)
+        assert len(set(hits_of(dashed))) == 150
+
+        # A list that is complete says nothing more; neither does the last page.
+        whole = store.search(reader, "elsewhere", scope=everywhere, limit=150)
+        assert whole.continuation is None and len(whole.hits) == 150
+        assert "Hits" not in render.render_search(whole)
+        last = store.search(reader, "elsewhere", scope=everywhere, limit=100, offset=100)
+        assert last.continuation is None and len(last.hits) == 50
+
+        as_json = json.loads(render.render_search(ranked[0], as_json=True))
+        assert as_json["continuation"] == "cocomem search numbat --all -n 300 --offset 300"
 
 
 def test_search_counts_are_exact(cocomem_home: Paths, conn: sqlite3.Connection) -> None:
@@ -876,6 +1035,7 @@ def parse_read_command(command: str) -> tuple[str, dict[str, Any]]:
         "--turn": "turn",
         "--from": "from_seq",
         "--to": "to_seq",
+        "--turns-from": "turns_from",
         "--max-chars": "max_chars",
         "--event-chars": "event_chars",
     }
@@ -897,7 +1057,8 @@ def follow(reader: store.Reader, session: str, **options: Any) -> list[store.Rea
     pages = [store.read(reader, session, **options)]
     while pages[-1].continuation is not None:
         assert len(pages) < 200, "the continuation does not end"
-        assert f"Continue with: {pages[-1].continuation}" in render.render_read(pages[-1])
+        last_line = render.render_read(pages[-1]).splitlines()[-1]
+        assert last_line.endswith(f": {pages[-1].continuation}")
         next_session, next_options = parse_read_command(pages[-1].continuation)
         pages.append(store.read(reader, next_session, **next_options))
     return pages
@@ -969,6 +1130,81 @@ def test_read_continuation(cocomem_home: Paths, conn: sqlite3.Connection, tmp_pa
 
         # A range that fits has no continuation.
         assert store.read(reader, sid(1), from_seq=20, to_seq=22, **main).continuation is None
+
+
+def test_read_lists_turns_up_to_max_chars(cocomem_home: Paths, conn: sqlite3.Connection) -> None:
+    # A long session: 2,000 turns, with prompts of many lengths, some past one line.
+    events = []
+    for n in range(2000):
+        events.append(Ev("prompt", f"question {n} " + "q" * (n % 150) + "\nmore", seq=2 * n))
+        events.append(Ev("answer", f"answer {n}", seq=2 * n + 1))
+    add_session(conn, sid(1), events, title="Long")
+    short = sid(1)[:8]
+    claude = {"scope_source": "claude"}
+
+    with store.open_reader(cocomem_home) as reader:
+
+        def turns(pages: list[store.ReadResult]) -> list[int]:
+            return [t.turn for page in pages for t in page.turns or []]
+
+        overview = store.read(reader, short)
+        assert overview.n_turns == 2000
+        assert overview.turns is not None and 40 < len(overview.turns) < 2000
+        assert sum(len(t.prompt) + 60 for t in overview.turns) <= store.DEFAULT_MAX_CHARS
+        shown = overview.turns[-1].turn
+        assert overview.continuation == f"cocomem read {sid(1)} --turns-from {shown + 1}"
+        text = render.render_read(overview)
+        assert len(text) < store.DEFAULT_MAX_CHARS + 1000
+        assert text.splitlines()[-1] == (
+            f"Turns 0-{shown} of 2,000. Next page: {overview.continuation}"
+        )
+        assert f"Read a turn, for example: cocomem read {short} --turn 0" in text
+        as_json = json.loads(render.render_read(overview, as_json=True))
+        assert (as_json["n_turns"], as_json["continuation"]) == (2000, overview.continuation)
+
+        # Following the commands lists every turn once, in order, and ends.
+        pages = follow(reader, short)
+        assert turns(pages) == list(range(2000))
+        assert "Next page" not in render.render_read(pages[-1])
+        later = store.read(reader, short, turns_from=1500)
+        assert later.turns is not None and later.turns[0].turn == 1500
+        assert render.render_read(later).splitlines()[-1].startswith("Turns 1,500-")
+
+        # The source and the budget of the first command are carried to every page.
+        small = follow(reader, short, max_chars=3000, **claude)
+        assert small[0].continuation == (
+            f"cocomem read {sid(1)} --turns-from {len(small[0].turns or [])} --source claude "
+            "--max-chars 3000"
+        )
+        assert turns(small) == list(range(2000))
+        # The first turn is listed whatever the budget.
+        tiny = store.read(reader, short, turns_from=1998, max_chars=1)
+        assert turns([tiny]) == [1998]
+        assert tiny.continuation == f"cocomem read {sid(1)} --turns-from 1999 --max-chars 1"
+        assert store.read(reader, short, turns_from=1999, max_chars=1).continuation is None
+
+        with pytest.raises(store.BadArgument) as past_the_end:
+            store.read(reader, short, turns_from=2000)
+        assert "has 2,000 turns, none from turn 2000 on" in str(past_the_end.value)
+        for options in (
+            {"turn": 1},
+            {"from_seq": 0},
+            {"seq": 4},
+            {"raw": True},
+            {"kinds": ["prompt"]},
+            {"around": 1},
+        ):
+            with pytest.raises(store.BadArgument):
+                store.read(reader, short, turns_from=1, **options)
+        with pytest.raises(store.BadArgument):
+            store.read(reader, short, turns_from=-1)
+
+    # A short session lists every turn and says nothing more.
+    add_session(conn, sid(2), [Ev("prompt", "one"), Ev("prompt", "two")])
+    with store.open_reader(cocomem_home) as reader:
+        both = store.read(reader, sid(2)[:8])
+        assert turns([both]) == [0, 1] and both.continuation is None
+        assert "Next page" not in render.render_read(both)
 
 
 # --- partial snapshots -------------------------------------------------------------------

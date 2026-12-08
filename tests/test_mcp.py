@@ -165,7 +165,10 @@ def test_search_tool_sorts_counts_and_takes_a_range(indexed: sqlite3.Connection)
     ]
     oldest = _call("search", {**everywhere, "sort": "oldest", "limit": 1})
     assert oldest.startswith(f"{SESSION[:8]}:0  prompt")
-    assert "Hits 1-1 of 3, oldest first. Next page: --offset 1" in oldest
+    assert oldest.splitlines()[-1] == (
+        "Hits 1-1 of 3, oldest first. "
+        "Next page: cocomem search alpha --all --sort oldest -n 1 --offset 1"
+    )
     in_range = _call("search", {"query": "alpha", "session": SESSION, "from_seq": 1, "to_seq": 5})
     assert in_range.startswith(f"{SESSION[:8]}:1  answer") and len(in_range.splitlines()) == 2
     assert _call("search", {**everywhere, "count": True}) == "3 events match."
@@ -190,6 +193,44 @@ def test_search_tool_sorts_counts_and_takes_a_range(indexed: sqlite3.Connection)
 
     started = _call("sessions", {"all_projects": True, "started_by": "agent"})
     assert started.startswith("7bc80254") and len(started.splitlines()) == 1
+
+
+def test_tools_end_a_cut_result_with_the_next_page(indexed: sqlite3.Connection) -> None:
+    long_session = "c0ffee00-cccc-4222-8333-444444444444"
+    add_session(indexed, long_session, [Ev("prompt", f"gamma question {n}") for n in range(40)])
+
+    async def tools() -> dict[str, Any]:
+        return {t.name: t for t in await mcp_server.create_server().list_tools()}
+
+    listed = asyncio.run(tools())
+    assert "next page" in (listed["search"].description or "")
+    assert "turns_from" in (listed["read"].description or "")
+    assert listed["read"].input_schema["properties"]["turns_from"]["anyOf"][0]["type"] == "integer"
+
+    hits = _call("search", {"query": "gamma", "all_projects": True, "limit": 15}).splitlines()
+    assert hits[-1] == "Hits 1-15 of 40. Next page: cocomem search gamma --all -n 15 --offset 15"
+    last = _call("search", {"query": "gamma", "all_projects": True, "limit": 15, "offset": 30})
+    assert "Next page" not in last and len(last.splitlines()) == 20
+
+    def turns(text: str) -> list[int]:
+        return [
+            int(line.split()[0])
+            for line in text.splitlines()
+            if line.startswith("  ") and line.split()[0].isdigit()
+        ]
+
+    overview = _call("read", {"session": long_session[:8], "max_chars": 600})
+    cut = overview.splitlines()[-1]
+    assert cut.startswith("Turns 0-") and " of 40. Next page: cocomem read " in cut
+    next_turn = int(cut.split("--turns-from ")[1].split()[0])
+    assert turns(overview) == list(range(next_turn))
+    rest = _call("read", {"session": long_session[:8], "turns_from": next_turn, "max_chars": 600})
+    assert turns(rest)[0] == next_turn
+    everything = _call("read", {"session": long_session[:8], "max_chars": 100_000})
+    assert turns(everything) == list(range(40)) and "Next page" not in everything
+    with pytest.raises(ToolError) as failure:
+        _call("read", {"session": long_session[:8], "turns_from": 1, "turn": 1})
+    assert "--turns-from" in str(failure.value)
 
 
 def test_query_tool_describes_the_schema_and_notes_a_scan_of_text(

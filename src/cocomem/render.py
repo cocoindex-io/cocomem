@@ -158,6 +158,7 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
                 "total": result.total,
                 "total_in_window": result.total_in_window,
                 "offset": result.offset,
+                "continuation": result.continuation,
             }
         )
     if result.counted:
@@ -189,12 +190,14 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
             head.append(_quoted(hit.title))
         lines.append("  ".join(head))
         lines.append(f"    {_label(hit.snippet, len(hit.snippet))}")
-    shown_to = result.offset + len(result.hits)
-    if n_matches > shown_to:
+    if result.continuation:
+        # The last line, so that a cut list cannot pass for a whole one.
+        shown_to = result.offset + len(result.hits)
         total = f"{n_matches:,}" + ("+" if ranked and n_matches >= SEARCH_WINDOW else "")
         order = "" if ranked else f", {result.sort} first"
         lines.append(
-            f"Hits {result.offset + 1}-{shown_to} of {total}{order}. Next page: --offset {shown_to}"
+            f"Hits {result.offset + 1:,}-{shown_to:,} of {total}{order}. "
+            f"Next page: {result.continuation}"
         )
     return "\n".join(lines)
 
@@ -281,6 +284,12 @@ def render_read(result: ReadResult, as_json: bool = False) -> str:
         else:
             lines.append(
                 "Read its records: " + read_command(session.short_id, from_seq=0, source=source)
+            )
+        if result.continuation:
+            # The list stopped at --max-chars. The last line says so, as for search hits.
+            listed = f"{result.turns[0].turn:,}-{result.turns[-1].turn:,}"
+            lines.append(
+                f"Turns {listed} of {result.n_turns or 0:,}. Next page: {result.continuation}"
             )
         return "\n".join(lines)
 

@@ -91,7 +91,9 @@ def create_server(cwd: str | None = None) -> MCPServer:
             "from_seq and to_seq keep a range of record numbers; they need session. "
             "count returns the exact number of matching events and no snippets. "
             "count_by ('session', 'kind', 'day' or 'project') returns the exact count of each "
-            "group, largest first (days: newest first), at most limit groups (default 20)."
+            "group, largest first (days: newest first), at most limit groups (default 20). "
+            "When there are more hits than shown, the last line says how many match and names "
+            "the command for the next page; call search again with its offset and limit (-n)."
         ),
     )
     async def search(
@@ -142,11 +144,12 @@ def create_server(cwd: str | None = None) -> MCPServer:
         description=(
             "Read records of one session, verbatim. session is an address '<session>:<seq>' "
             "(that record and `around` records on each side, default 3) or a session id prefix. "
-            "With only a session, returns its header and list of turns. "
+            "With only a session, returns its header and list of turns, up to max_chars; "
+            "turns_from starts the list at a later turn. "
             "turn selects one whole turn; from_seq and to_seq select a range of records. "
             "raw returns the original log lines, complete and unredacted. "
             "When the output is cut, its last line names the command that continues; "
-            "call read again with that from_seq and to_seq."
+            "call read again with its from_seq and to_seq, or its turns_from."
         ),
     )
     async def read(
@@ -155,6 +158,7 @@ def create_server(cwd: str | None = None) -> MCPServer:
         turn: int | None = None,
         from_seq: int | None = None,
         to_seq: int | None = None,
+        turns_from: int | None = None,
         kinds: str | None = None,
         source: str | None = None,
         max_chars: int = 8000,
@@ -169,6 +173,7 @@ def create_server(cwd: str | None = None) -> MCPServer:
             turn=turn,
             from_seq=from_seq,
             to_seq=to_seq,
+            turns_from=turns_from,
             kinds=_split(kinds),
             max_chars=max_chars,
             event_chars=event_chars,
