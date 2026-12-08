@@ -169,10 +169,18 @@ def search(
     fts_syntax: bool = False,
     listing: bool = False,
     max_chars: int | None = None,
+    instructions: bool = False,
     as_json: bool = False,
     cwd: str | None = None,
     paths: Paths | None = None,
 ) -> Outcome:
+    if not instructions and not query.strip():
+        return Outcome(
+            text="Give words to search for, or --instructions for the user's standing "
+            "instructions.",
+            code=EXIT_USAGE,
+        )
+
     def body(p: Paths, reader: store.Reader) -> str:
         scope = scope_for(p, project, all_projects or session is not None, source, cwd)
         result = store.search(
@@ -195,6 +203,7 @@ def search(
             fts_syntax=fts_syntax,
             listing=listing,
             max_chars=max_chars,
+            instructions=instructions,
         )
         return render.render_search(result, as_json=as_json)
 

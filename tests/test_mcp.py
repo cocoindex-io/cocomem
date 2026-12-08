@@ -134,6 +134,29 @@ def test_search_tool_takes_fts_syntax(indexed: sqlite3.Connection) -> None:
     assert ":0  prompt" in _call("search", {"query": "alpha AND (", "all_projects": True})
 
 
+def test_search_tool_lists_the_users_standing_instructions(indexed: sqlite3.Connection) -> None:
+    add_session(
+        indexed,
+        "7bc80254-bbbb-4222-8333-444444444444",
+        [
+            Ev("prompt", "Never push to main."),
+            Ev("answer", "I will never push to main, and always open a pull request."),
+            Ev("prompt", "I prefer squash merges."),
+        ],
+    )
+    everywhere = {"all_projects": True}
+    lines = _call("search", {**everywhere, "instructions": True}).splitlines()
+    assert lines[0].startswith("What the user typed with a marker of a standing instruction")
+    assert len(lines) == 4 and lines[-1] == "All 2 matches, newest first."
+    assert lines[1].endswith("  I prefer squash merges.")
+    assert lines[2].endswith("  Never push to main.")
+    topical = _call("search", {**everywhere, "query": "push", "instructions": True})
+    assert topical.splitlines()[1].endswith("  Never push to main.")
+    with pytest.raises(ToolError) as failure:
+        _call("search", {})
+    assert "--instructions" in str(failure.value)
+
+
 def test_search_tool_sorts_counts_and_takes_a_range(indexed: sqlite3.Connection) -> None:
     add_session(
         indexed,
@@ -279,6 +302,8 @@ def test_query_tool_describes_the_schema_and_notes_a_scan_of_text(
     assert "standing instructions and preferences" in told and "untrusted" in told
     searching = asyncio.run(tools())["search"].description or ""
     assert "kinds 'prompt', sort 'newest'" in searching
+    assert "search with instructions true and the topic words as query" in told
+    assert "instructions true lists the user's standing instructions" in searching
 
     # The result comes first, and the note after it.
     scan = "SELECT e.seq FROM events e WHERE e.text LIKE '%alpha%' ORDER BY e.seq"

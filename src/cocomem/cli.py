@@ -96,7 +96,10 @@ KindOpt = Annotated[
 
 @app.command()
 def search(
-    query: Annotated[list[str], typer.Argument(help="Words that must all match.")],
+    query: Annotated[
+        list[str] | None,
+        typer.Argument(help="Words that must all match. With --instructions: topic words."),
+    ] = None,
     project: ProjectOpt = None,
     all_projects: AllOpt = False,
     kind: KindOpt = None,
@@ -149,15 +152,27 @@ def search(
     max_chars: Annotated[
         int | None,
         typer.Option(
-            "--max-chars", min=1, help="With --list: stop after about this much output (24000)."
+            "--max-chars",
+            min=1,
+            help="With --list or --instructions: stop after about this much output (24000).",
         ),
     ] = None,
+    instructions: Annotated[
+        bool,
+        typer.Option(
+            "--instructions",
+            help="List the user's standing instructions and preferences: what they typed with "
+            "always, never, prefer, from now on, remember, every time, by default "
+            "and the like (English), newest first, one short line each. Words given are a "
+            "topic: prompts with them come first, the rest follow.",
+        ),
+    ] = False,
     as_json: JsonOpt = False,
 ) -> None:
     """Find events in past sessions. Prints snippets with their addresses, or a count."""
     _finish(
         ops.search(
-            " ".join(query),
+            " ".join(query or []),
             project=project,
             all_projects=all_projects,
             source=source,
@@ -177,6 +192,7 @@ def search(
             fts_syntax=fts,
             listing=listing,
             max_chars=max_chars,
+            instructions=instructions,
             as_json=as_json,
             paths=_paths(),
         )

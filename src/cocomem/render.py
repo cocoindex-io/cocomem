@@ -20,6 +20,8 @@ from typing import Any
 
 from cocomem.store import (
     BRIEF_NOTICE,
+    INSTRUCTION_MARKERS,
+    INSTRUCTION_SNIPPET_CHARS,
     LIST_SNIPPET_CHARS,
     NEXT_REST,
     SEARCH_WINDOW,
@@ -170,6 +172,9 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
                 "total_in_window": result.total_in_window,
                 "offset": result.offset,
                 "listing": result.listing,
+                "instructions": result.instructions,
+                "topic": result.topic,
+                "n_topical": result.n_topical,
                 "continuation": result.continuation,
                 "continuation_kind": result.continuation_kind,
             }
@@ -180,10 +185,18 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
     ranked = result.sort == SORT_RANK
     n_matches = result.total_in_window if result.total is None else result.total
     lines: list[str] = []
+    if result.instructions and n_matches:
+        lines.append(_instructions_head(result, n_matches))
     if not result.hits:
         if n_matches:
             lines.append(
                 f"No more hits: the query has {n_matches:,}, and --offset is {result.offset:,}."
+            )
+        elif result.instructions:
+            lines.append(
+                "No prompt of the user here has a marker of a standing instruction or "
+                f"preference ({', '.join(INSTRUCTION_MARKERS)})."
+                + (f" {_other_projects(result)}" if result.other_projects_hits else "")
             )
         elif result.other_projects_hits:
             lines.append(f"No hits in this project. {_other_projects(result)}")
@@ -192,6 +205,10 @@ def render_search(result: SearchResult, as_json: bool = False) -> str:
         return "\n".join(lines)
     if result.widened:
         lines.append("No event has all the words. The search was widened to events with any.")
+    if result.instructions:
+        lines.extend(_instruction_line(hit) for hit in result.hits)
+        lines.append(_list_end(result, n_matches))
+        return "\n".join(lines)
     if result.listing:
         lines.extend(_listed_line(hit) for hit in result.hits)
         lines.append(_list_end(result, n_matches))
@@ -237,10 +254,47 @@ def _listed_line(hit: SearchHit) -> str:
     )
 
 
+def _instruction_line(hit: SearchHit) -> str:
+    """A line of ``search --instructions``: every hit is a prompt, so it has no kind."""
+    return "  ".join(
+        [
+            _address(hit.short_id, hit.seq),
+            format_time(hit.ts),
+            _label(hit.snippet, INSTRUCTION_SNIPPET_CHARS),
+        ]
+    )
+
+
+def _instructions_head(result: SearchResult, n_matches: int) -> str:
+    """The first line of ``search --instructions``: what is listed, and in what order."""
+    head = (
+        "What the user typed with a marker of a standing instruction or preference "
+        f"({', '.join(INSTRUCTION_MARKERS)}): {_count(n_matches, 'prompt')}"
+    )
+    if not result.topic:
+        order = ", newest first" if result.sort == SORT_NEWEST else ", oldest first"
+    else:
+        order = (
+            f"; the {result.n_topical:,} with a word of {_quoted(result.topic, _TITLE_CHARS)} "
+            f"first, most such words first, then the other {n_matches - result.n_topical:,}; "
+            f"each {result.sort} first"
+        )
+    return (
+        f"{head}{order}. The latest that bears on the request wins. "
+        "Read an address for the whole prompt."
+    )
+
+
+def _list_order(result: SearchResult) -> str:
+    if result.instructions and result.topic:
+        return f"topic words first, then {result.sort} first"
+    return f"{result.sort} first"
+
+
 def _list_end(result: SearchResult, n_matches: int) -> str:
     """The last line of a list: which matches it has, and the command for the next ones."""
     first, last = result.offset + 1, result.offset + len(result.hits)
-    order = f"{result.sort} first"
+    order = _list_order(result)
     if result.continuation:
         return (
             f"Matches {first:,}-{last:,} of {n_matches:,}, {order}. "

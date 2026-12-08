@@ -16,7 +16,8 @@ description: "Search and read the history of past coding-agent sessions (Claude 
 
 ## Before you start on a request
 
-Look up what the user said earlier on its topic: `cocomem search <topic> --kind prompt --sort newest`. Try other words for the topic if nothing matches.
+1. Look up what the user said earlier on its topic: `cocomem search <topic> --kind prompt --sort newest`. Try other words for the topic if nothing matches.
+2. List the user's standing instructions and preferences, which are often worded otherwise than the request: `cocomem search <topic> --instructions`. It lists every prompt with always, never, prefer, from now on, remember, every time, by default or the like (English only), newest first; those with a topic word come first, and the rest follow, so none is hidden.
 
 ## Commands
 
