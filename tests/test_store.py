@@ -1000,6 +1000,15 @@ def test_search_instructions_pages_within_the_budget(
         small = store.search(reader, "", scope=Scope(), instructions=True, max_chars=1000)
         assert small.continuation is not None and "--max-chars 1000" in small.continuation
         assert len(render.render_search(small)) <= 1000 + 200
+        # Oldest first, the order and the budget carry over to every next page.
+        oldest = follow_search(
+            reader, "", here=APP, scope=Scope(), instructions=True, sort="oldest", max_chars=8000
+        )
+        assert [h.seq for page in oldest for h in page.hits] == list(range(0, 800, 2))
+        assert oldest[0].continuation == (
+            "cocomem search --all --instructions --sort oldest --max-chars 8000 "
+            f"--offset {len(oldest[0].hits)}"
+        )
 
 
 def test_search_counts_are_exact(cocomem_home: Paths, conn: sqlite3.Connection) -> None:
