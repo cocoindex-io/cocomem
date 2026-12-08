@@ -639,7 +639,7 @@ cocomem search <query>... [--project P | --all] [--kind K[,K...]] [--since 7d | 
   Matches 1-216 of 843, oldest first. Next page: cocomem search problems --all --kind prompt --list --offset 216
   ```
 
-  The last page ends with `Matches 649-843 of 843, oldest first. No more.`, and a list that fits in one page with `All 85 matches, oldest first.` Oldest first, events indexed between two pages come at the end, so the pages of a growing store do not skip earlier events. `--list` takes no `-n` and no `--count`; `--max-chars` needs `--list`. In `--json`, `continuation_kind` is `page`.
+  The last page ends with `Matches 649-843 of 843, oldest first. No more.`, and a list that fits in one page with `All 85 matches, oldest first.` Pages are by offset, like `--sort`. Oldest first, new events of a live session come at the end and do not move the pages already read; a session indexed or forgotten between two pages can still shift them. `--list` takes no `-n` and no `--count`; `--max-chars` needs `--list`. In `--json`, `continuation_kind` is `page`.
 
 **read.**
 

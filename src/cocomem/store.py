@@ -738,13 +738,12 @@ def search(
                 "--list prints as many matches as fit in --max-chars, and takes no -n. "
                 "Page with --offset."
             )
-        if max_chars is None:
-            max_chars = LIST_MAX_CHARS
         _checked_number("--max-chars", max_chars, low=1)
         if sort == SORT_RANK:
             sort = SORT_OLDEST  # a list is in time order
     elif max_chars is not None:
         raise BadArgument("--max-chars sets the size of a --list; give --list too.")
+    list_chars = LIST_MAX_CHARS if max_chars is None else max_chars
     if limit is None:
         limit = DEFAULT_COUNT_GROUPS if counting else DEFAULT_SEARCH_HITS
     _checked_number("The offset", offset)
@@ -849,8 +848,7 @@ def search(
             result.total_in_window = min(result.total, SEARCH_WINDOW)
             found = bool(result.total)
             if found and listing:
-                assert max_chars is not None
-                rows, snippets = _listed(reader, match, scoped, sort, offset, max_chars)
+                rows, snippets = _listed(reader, match, scoped, sort, offset, list_chars)
             elif found:
                 rows = reader.conn.execute(
                     _SORTED_SQL.format(filters=scoped.sql(), order=_SORT_ORDERS[sort]),
@@ -912,9 +910,10 @@ def search(
     # the window is not the rest of the matches.
     past_window = sort == SORT_RANK and n_matches >= SEARCH_WINDOW
     if listing:
-        assert max_chars is not None
         result.continuation_kind = NEXT_PAGE
-        result.continuation = command(sort=sort, listing=True, max_chars=max_chars, offset=shown_to)
+        result.continuation = command(
+            sort=sort, listing=True, max_chars=list_chars, offset=shown_to
+        )
     elif not past_window and rest * page_chars <= REST_MAX_CHARS * len(result.hits):
         # The rest is about as long per hit as this page; it fits in one page. By rank,
         # rest never reaches past the window.
