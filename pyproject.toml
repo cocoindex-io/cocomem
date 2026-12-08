@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
 name = "cocomem"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Search the session history of your coding agents. Local, live, built on CocoIndex."
 readme = "README.md"
 license = "Apache-2.0"
@@ -46,6 +46,13 @@ Issues = "https://github.com/cocoindex-io/cocomem/issues"
 # `pipeline.check_cocoindex` refuses, at daemon start, a CocoIndex that lacks either one.
 [tool.uv.sources]
 cocoindex = { git = "https://github.com/cocoindex-io/cocoindex", rev = "e393f8b5" }
+
+[tool.hatch.version]
+source = "vcs"
+fallback-version = "999.0.0"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/cocomem/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cocomem"]
