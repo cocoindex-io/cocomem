@@ -25,7 +25,6 @@ import socket
 import sqlite3
 import struct
 import sys
-import sysconfig
 import threading
 import time
 from collections.abc import Callable
@@ -72,11 +71,6 @@ _MAX_WAIT_READY_S = 3600.0
 _MAX_FRAME_BYTES = 1 << 20
 _PIPELINE_STOP_S = 2.5
 _ACCEPT_JOIN_S = 2.0
-
-FREE_THREADED_WARNING = (
-    "This Python is a free-threaded build, on which indexing is about 30 times slower "
-    "(cocoindex issue #2898). Install cocomem on a standard Python build."
-)
 
 
 class PipelineLike(Protocol):
@@ -325,9 +319,6 @@ class _Daemon:
             self._instance_id,
             self._paths.home,
         )
-        if sysconfig.get_config_var("Py_GIL_DISABLED"):
-            self._warnings.append(FREE_THREADED_WARNING)
-            log.warning(FREE_THREADED_WARNING)
         loop = asyncio.new_event_loop()
         try:
             return loop.run_until_complete(self._main())

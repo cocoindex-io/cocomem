@@ -22,13 +22,7 @@ class InspectError(Exception):
     """``doctor --file`` cannot show the file. The message is for the user."""
 
 
-_FREE_THREADED = (
-    "this Python is a free-threaded build; CocoIndex is about 30 times slower on it "
-    "(cocoindex issue #2898)"
-)
-
-
-def run_checks(paths: Paths, *, free_threaded: bool) -> tuple[bool, str]:
+def run_checks(paths: Paths) -> tuple[bool, str]:
     """All checks. Returns (no problem found, report text)."""
     lines: list[str] = []
     ok = True
@@ -43,11 +37,6 @@ def run_checks(paths: Paths, *, free_threaded: bool) -> tuple[bool, str]:
         nonlocal ok
         ok = False
         lines.append(f"problem  {text}")
-
-    if free_threaded:
-        warn(_FREE_THREADED)
-    else:
-        good("Python is a standard build")
 
     try:
         settings = load_settings(paths)
