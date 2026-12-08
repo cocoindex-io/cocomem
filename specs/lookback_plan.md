@@ -163,3 +163,37 @@ Then, on `50a4709`, B2 three times on the 10M slice plus the 20 extra questions,
 - The raw-files agent, given the same history, grepped the user's messages for "always" or "never" in 42 of 60 runs, and for "prefer", "from now on" or "remember" in many others.
 
 **Next, per section 3: layer 2.** One cocomem command lists every message where the user set a standing instruction or preference, compactly, with topic matches first. The brief and the skill point to it. The caveat of section 2 holds: BEAM plants one such sentence per batch and will flatter this, so LongMemEval V1-M remains the outside check, and the report will say so.
+
+## 7. Result of layer 2 (cocomem #12, `cdcaa80`)
+
+**The change.** `cocomem search [topic] --instructions` lists every user prompt that holds a marker of a standing instruction or preference. The markers: always, never, prefer*, from now on, going forward, remember, every time, whenever, in future, in the future, by default. Its pages are like `--list`'s, topic matches first, and the brief and skill give it as the second look-up step. "make sure" was left out: it matched 1,036 of 1,273 marked prompts in one conversation, almost all one-off requests.
+
+**What ran:** the same 540 B2 runs as section 6, on `cdcaa80`. All are clean, and the index contents are unchanged (same fingerprints).
+
+| Measure | Baseline (`b8dc973`) | Layer 1 | Layer 2 |
+|---|---|---|---|
+| Score on the 40 target questions | 0.564 | 0.629 | 0.720: +0.156 against the baseline (95% interval +0.067 to +0.240) |
+| Target runs that saw the evidence | 13 of 120 | 43 | 71 |
+| Guard: the other eight types | 0.619 | 0.598 | 0.599: −0.020 (−0.068 to +0.024) |
+| B2 minus A1, 10M slice | −0.089 | −0.079 | −0.059 (−0.109 to −0.009) |
+| Median cost per B2 run | $0.061 | $0.051 | $0.095 |
+| Median input tokens per B2 run, 10M slice | | 30,656 | 49,962 |
+| LongMemEval V1-M, right of 60 (preference, of 10) | 50.0 (6.7) | 54.3 (8.3) | 51.0 (7.3) |
+
+**Against section 3:**
+- The primary goal is met (+0.156, with an interval above zero), and the mechanism improved.
+- The cost guard is breached: +56% against a limit of about +20%.
+- LongMemEval V1-M lost layer 1's gain: against layer 1, worse on 10 questions and better on 3 (sign test p = 0.09).
+
+**Why.** Agents list instructions in almost every run (1.04 calls per run), and the listing's page, about 160 lines and 23,000 characters, is 47% of all tool output at 10M and 62% on V1-M. A long page of mostly unrelated "always…" messages costs tokens and can distract.
+
+**Fix (layer 2b).** Rank the marked prompts by BM25 relevance to the topic words, and make the first page short. Offline, on the real indexes, with the topic words the agents used, for the 22 target questions whose evidence carries a marker:
+
+| Ordering | Evidence in the top 10 | Top 20 | Top 40 |
+|---|---|---|---|
+| Layer 2's (count of topic words, then newest) | 6 | 9 | 11 |
+| BM25 over the topic words | 12 | 13 | 13 |
+
+A BM25-ranked 10-to-15-line page should therefore find about as much as layer 2's 160-line page, at about a sixth of the size. The other 18 target questions have evidence without a marker (mostly preferences stated in passing), which no listing finds; the topic search of layer 1 is what serves them.
+
+One more finding: the index's full-text search does not stem (`unicode61`), so "queries" does not match "query". Stemming would help topic searches in general, but it changes the index, so it is left for later.
