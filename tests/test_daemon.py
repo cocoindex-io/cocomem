@@ -1370,6 +1370,10 @@ def test_launchd_plist_text(daemon_env: Paths) -> None:
     assert job["KeepAlive"] is True and job["RunAtLoad"] is True
     assert job["EnvironmentVariables"] == {"COCOMEM_DIR": "/data/co mem", "PATH": "/usr/bin:/bin"}
     assert job["StandardErrorPath"] == str(daemon_env.daemon_log)
+    # "Background" keeps the daemon on the efficiency cores with throttled disk I/O, and a
+    # full scan then takes about four times as long. With no type it still runs below
+    # ordinary processes.
+    assert "ProcessType" not in job
     assert "EnvironmentVariables" not in plistlib.loads(
         service.launchd_plist(["x"], {}, daemon_env).encode()
     )

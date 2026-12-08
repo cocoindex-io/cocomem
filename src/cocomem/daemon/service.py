@@ -92,12 +92,14 @@ def service_environment() -> dict[str, str]:
 
 def launchd_plist(command: list[str], environment: dict[str, str], paths: Paths) -> str:
     """The text of the launchd agent."""
+    # No ProcessType is set, on purpose. launchd then runs the job below ordinary processes,
+    # and that is enough. "Background" also keeps it on the efficiency cores and throttles
+    # its disk I/O, and a full scan then takes about four times as long.
     job: dict[str, object] = {
         "Label": SERVICE_LABEL,
         "ProgramArguments": list(command),
         "RunAtLoad": True,
         "KeepAlive": True,
-        "ProcessType": "Background",
         "WorkingDirectory": str(paths.home),
         # The daemon sends its own output to the log. These catch what is printed before
         # it gets that far, such as an import error.
