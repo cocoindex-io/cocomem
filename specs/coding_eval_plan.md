@@ -5,11 +5,11 @@ Status: design for review. Nothing here is built or run. It builds on the LongMe
 **In short:**
 
 - **History:** a frozen copy of this machine's Claude Code and Codex session logs, taken at one moment (the cut-off). It is kept outside the repository and redacted for secrets. Each project with questions also gets a checkout at its commit at the cut-off.
-- **Questions:** 100 questions, of which 90 need the history and 10 are controls that the code alone answers. They are drawn from three sources: the index, git history, and questions the user writes. Every answer key cites raw log lines and passes a second, independent check; a person reviews every judgement-heavy question and a sample of the rest.
+- **Questions:** 100 questions, of which 90 need the history and 10 are controls that the code alone answers. The 90 come from three sources: the index, git history, and questions the user writes; the controls come from the code. Every history answer cites raw log lines and passes a second, independent check; a person reviews every judgement-heavy question and a sample of the rest.
 - **Arms:** the five LongMemEval arms carried over to a repository checkout, plus one new arm, B3: cocomem's skill without the session-start hook.
 - **Grading:** an Opus judge with one prompt per question type, plus a deterministic match for identifiers. All pilot verdicts and 15% of the main run's are checked by hand.
-- **Cost:** about $110 at API prices for everything, roughly ten times the LongMemEval slice, plus about 9 hours of the user's time.
-- **Published:** aggregate numbers only. No question, answer, transcript excerpt, session id or path from the history leaves this machine. Section 14 lists the decisions that are the user's.
+- **Cost:** about $140 at API prices for everything (the LongMemEval slice cost $8.36 with its judge), plus about 9 hours of the user's time.
+- **Published:** aggregate numbers only. No question, answer, transcript excerpt, session id or path from the history is committed or published, unless the user approves an example. The text does go to the model provider during the runs (section 11). Section 14 lists the decisions that are the user's.
 
 ## 1. Question
 
@@ -27,7 +27,7 @@ The LongMemEval slice gave a clear result: with history named in the prompt, coc
 
 | LongMemEval | Coding sessions |
 |---|---|
-| Short chat turns, no tool output | About 3% of the bytes are conversation. Tool results, tool calls and thinking are most of the rest (proposal section 2, finding 1). Raw search drowns in them; cocomem types and caps them |
+| Short chat turns, no tool output | About 3% of the bytes are conversation. Tool results (14.7%), tool calls (5.8%) and thinking (18.7%) are another 39%; envelope fields and harness records are the rest (proposal section 2, finding 1). Raw search drowns in them; cocomem types and caps them |
 | About 50 sessions per question | One shared history of about 2 GB and hundreds of sessions across many projects, with worktrees, subagents and two agents |
 | Every question says it is about the past | Many real questions do not: "why is this capped at 30 seconds?" The agent has to decide on its own to look |
 | The system prompt in every arm said "a question about a user's past conversations" | The prompt must not name the past in the out-of-the-box arms |
@@ -40,20 +40,19 @@ The LongMemEval slice gave a clear result: with history named in the prompt, coc
 
 - **Sources:** every Claude Code profile's `projects/` folder, with subagent transcripts, and `~/.codex/sessions/` (`.jsonl` and `.jsonl.zst`). That is about 2.1 GB of Claude Code logs and 81 MB of Codex logs (proposal section 2). Nothing else from the profiles goes in: no `history.jsonl`, `memory/` folders, settings, credentials, file backups, todos or plugins.
 - **Cut-off:** one moment, T. Files are copied as they are at T. A session that is running at T keeps its half-written last line, which the adapter already tolerates. T comes before the first question-making session, so the sessions that build the evaluation are never in it.
-- **Exclusions:** projects and sessions the user names (section 14), removed before anything else runs. The user can drop more later. Questions that cite a dropped session leave the set.
+- **Exclusions:** projects and sessions the user names (section 14), removed before anything else runs. The user can drop more later, which makes a new frozen version of the question set (section 4, Freezing).
 - **Take it soon.** Claude Code deletes transcripts by age (`cleanupPeriodDays`). Of the 380 sessions named in `~/.claude/history.jsonl`, 376 already have no transcript (proposal section 5). The snapshot keeps what exists at T, and its report states the date span it covers.
 
 ### How it is made (`snapshot.py`)
 
-1. Copy the files into `$COCOMEM_BENCH_DIR/coding/snapshot-<T>/`, keeping each profile's layout. Profiles get neutral folder names (`.claude-p01` and so on).
-2. **Redact secrets in the copy.** Use cocomem's own patterns (`redact.py`) plus a pass for long high-entropy strings. Each match is replaced in place with ASCII that needs no JSON escaping, so every line still parses. The step checks that, and reports the count by kind. Both raw-file and cocomem arms then see the same text. The originals are never touched.
+1. Copy the files into `$COCOMEM_BENCH_DIR/coding/snapshot-<T>/` with their modification times (`cp -a`), keeping each profile's layout. Profiles get neutral folder names (`.claude-p01` and so on).
+2. **Redact secrets in the copy.** Use cocomem's own patterns (`redact.py`) plus a pass for long high-entropy strings. Each match is replaced in place with ASCII that needs no JSON escaping, so every line still parses. The step checks that, restores each file's modification time after writing (so `ls -t` shows the recency a user sees), and reports the count by kind. Both raw-file and cocomem arms then see the same text. The originals are never touched.
 3. **Write `manifest.json`:** every file's original path, snapshot path, size, sha256 before and after redaction, agent and profile. The manifest stays local, because its paths name projects. Its sha256 is recorded in `bench/coding/FROZEN`.
 4. **Seed `identity.db`.** Session working directories are mostly deleted worktrees (proposal section 2, finding 4), and inside the sandbox none of the original paths exist. Built inside the sandbox, the index would give these sessions `path:` project ids, and the default scope ("this project") would find nothing. So the identity cache is built on the host at T:
    - start from the user's own `~/.cocomem/identity.db` if there is one, because it holds facts about worktrees that are gone;
-   - resolve every other `cwd` in the snapshot with `resolve_checkout`;
-   - add the sandbox checkout paths (`/work/<repo>`).
+   - resolve every other `cwd` in the snapshot with `resolve_checkout`.
 
-   A real user's cocomem fills this cache while the worktrees still exist, so the seeding reproduces it.
+   A real user's cocomem fills this cache while the worktrees still exist, so the seeding reproduces it. The checkouts sit at their original paths in the sandbox (below), so the cached entries hold there too.
 5. Make the snapshot read-only and private: `chmod -R a-w,go-rx`.
 
 ### Repository checkouts (`checkout.py`)
@@ -61,7 +60,9 @@ The LongMemEval slice gave a clear result: with history named in the prompt, coc
 Every project that has questions gets a clone at its commit at T (`C_T`: the head of its main branch, recorded per project).
 
 - `origin` is set to the real remote URL, so cocomem resolves the checkout to the same project id as its sessions. The clone has no other remote and no credentials.
-- It is mounted read-only at `/work/<repo>`, and the run's working directory is that checkout.
+- It is mounted read-only **at the main checkout's original path on this machine**, and the run's working directory is that path. Claude Code's own session folder for that directory (`~/.claude/projects/<slug>`) then holds that checkout's real sessions, as it does for a user. And cocomem resolves the checkout and the snapshot's worktree paths under it as it does on the host. A neutral path such as `/work/<repo>` would leave that folder empty and handicap B1.
+- Every project that has questions is mounted in every run, as a user has all their repositories. The run starts in the question's own project.
+- The checkout's Claude Code project configuration (`.claude/` and `.mcp.json`) is removed, and the removal recorded, so no project hook, skill, agent or MCP server loads in any arm.
 - The project's own `CLAUDE.md` or `AGENTS.md` stays, because a user would have it, and it is the same in every arm. Each one is checked not to mention cocomem.
 
 ### Where it lives, and what reaches the repository
@@ -111,14 +112,14 @@ Each question carries tags. Selection fills these minimums where the snapshot al
 | Agent of the evidence | Claude Code / Codex | At least 15 Codex, if the snapshot has enough Codex sessions with content |
 | Scope | this project / another project | At least 10 in another project (the agent needs `--all`) |
 | Age at T | under 7 days / 7 to 30 days / older | At least 20 in each |
-| Source | index-mined / git-mined / user-written | At least 10 git-mined and 15 user-written |
+| Source | index-mined / git-mined / user-written; controls from the code | At least 10 git-mined and 15 user-written |
 | Evidence kind | prompt, answer, tool output, thinking, subagent transcript | Recorded |
 | Evidence past the cap | yes / no (beyond cocomem's 4,000-character cut on tool text) | Recorded; measures a known loss |
 | Answer visible in the repository | no / partly / yes (code, comments, docs or commit messages at `C_T`) | At most 20% "yes" among history questions |
 
 ### Three sources
 
-Mining from cocomem's own index favours what cocomem indexes well. That is the main bias of this design, so two sources do not use the index at all, and the report splits results by source.
+Mining from cocomem's own index favours what cocomem indexes well. That is the main bias of this design. So two of the sources do not use cocomem at all: they find and check answers with raw search over the snapshot (`rg`, `zstdcat` and `review.py`'s viewer). The report splits results by source.
 
 1. **Index-mined (about 65).** `mine.py` runs fixed queries over a cocomem index of the snapshot:
 
@@ -133,8 +134,9 @@ Mining from cocomem's own index favours what cocomem indexes well. That is the m
    | Handoff | The last main session on a branch whose last answer lists remaining work, or whose last turn has no answer | The last turn |
    | Abstention | A real candidate with its subject changed to one that never occurs | Raw search for the subject finds nothing |
 
-2. **Git-mined (at least 10).** Merge commits at `C_T` that name a PR. The session behind each is found from `links` or from the branch name. The question asks about something in the session that the commit message does not say, such as the approach tried first and dropped.
-3. **User-written (at least 15).** Before seeing any candidate, the user writes questions they have wanted to ask, or remember asking, about past work. Then they find each answer with any tool and record its evidence. These are the closest to real use.
+2. **Git-mined (at least 10).** Commits on each main branch up to `C_T` that name a PR: a squash merge ends in `(#N)`, a merge commit says `Merge pull request #N`. The session behind each is found by raw search of the snapshot for the PR number, the branch name or the commit hash. The question asks about something in the session that the commit message does not say, such as the approach tried first and dropped.
+3. **User-written (at least 15).** Before seeing any candidate, the user writes questions they have wanted to ask, or remember asking, about past work. Then they find each answer by raw search of the snapshot, not with cocomem and not in the live logs, and record its evidence. These are the closest to real use.
+4. **Controls (10).** Drafted from the code at `C_T`: a function, flag or file picked at random, with the key citing its file and line in the checkout.
 
 ### Drafting
 
@@ -151,7 +153,7 @@ Selection is random. Among the drafts that pass the checks below, `select.py` pi
 
 ### Checking
 
-Every question goes through all of these steps. The key always cites raw files (snapshot path and line number), never cocomem addresses, so keys survive changes to cocomem.
+Every question goes through all of these steps. A history question's key always cites raw files (snapshot path and line number), never cocomem addresses, so keys survive changes to cocomem. A control's key cites the file and line in the checkout.
 
 1. **Competing evidence (deterministic).** A raw search over the whole snapshot, with `rg` and `zstdcat`, not cocomem, for the key terms: identifiers, paths, the error text. It lists every session that mentions them, with first and last dates. "Which session introduced X" needs the earliest session; a count needs all of them.
 2. **Second check (independent model).** A fresh Opus run in a sandbox. It has read-only access to the raw snapshot and the checkout, and no cocomem. It gets the question and the evidence pointers, not the drafted answer. It writes its own answer from the cited lines, and says whether the competing-evidence list changes it. A judge prompt (section 7) then compares its answer with the key, and any disagreement is a dispute.
@@ -186,12 +188,16 @@ One JSON object per question in `questions/questions.jsonl`, local only. `bench/
 ### Freezing
 
 - The set is frozen before the first run. Its sha256 goes into `bench/coding/FROZEN` and is committed. That proves the set did not change after the results were seen, without publishing it.
-- A random third (30 questions) is marked held out at freeze, and its ids are hashed too. If cocomem is later tuned on this set's failures, the held-out third is the only fair score for the tuned version. Nobody reads its run transcripts while tuning.
-- A prompt changed after the pilot sends the pilot questions out of the set; they are replaced from the same random order, as in LongMemEval.
+- A random 30 questions, stratified by type, are marked held out at freeze, and their ids are hashed too. If cocomem is later tuned on this set's failures, the held-out questions are the only fair score for the tuned version. Nobody reads their run transcripts while tuning.
+- A prompt changed after the pilot sends the pilot questions out of the set. They are replaced from the same random order, as in LongMemEval.
+- **Any change makes a new version.** Replacing pilot questions, dropping a session or fixing a key each writes a new frozen version before the next run, and its hash and reason are committed.
+  - Dropping a session reruns the competing-evidence step for every question, not only those that cite it, because a count or an earliest session can change.
+  - A key that changes goes back to the person.
+  - Runs on removed questions leave the report.
 
 ## 5. Arms
 
-All arms use the same Claude Code version, model, effort, tool list and question prompt. The question's repository is checked out at `/work/<repo>`. There is one history layout: where the agents keep their logs, under the sandbox's home (`~/.claude/projects`, `~/.claude-p*/projects`, `~/.codex/sessions`). The A and B arms differ only in the prompt, the skills and the hooks.
+All arms use the same Claude Code version, model, effort, tool list and question prompt. The repositories are checked out at their original paths (section 3), and the run starts in the question's own. There is one history layout: where the agents keep their logs, under the sandbox's home (`~/.claude/projects`, `~/.claude-p*/projects`, `~/.codex/sessions`). The A and B arms differ only in the prompt, the skills and the hooks.
 
 | Arm | History | `cocomem` | Prompt adds | Skills and hooks | Purpose |
 |---|---|---|---|---|---|
@@ -210,7 +216,7 @@ All arms use the same Claude Code version, model, effort, tool list and question
 
 B3 costs about as much as B2, a sixth of the run budget.
 
-**No brief-only arm.** The B2 runs that never load the skill already show what the brief does alone (52 of 60 in LongMemEval). The report splits B2 by skill loaded or not.
+**No brief-only arm.** The hook without the skill is not a setup cocomem would ship, and B3 answers the product question: whether the hook is needed. B2 runs that never load the skill are no substitute, because the skill's description is still in context and those runs select themselves. The report splits B2 by skill loaded or not, as a description only.
 
 **A0 stays,** though B1 seldom finds history. "Which session…" questions hint that sessions exist, so B1 may look in `~/.claude` more often than it did in LongMemEval, and then it is no longer a floor. A0 costs little.
 
@@ -230,11 +236,11 @@ The sandbox, the run checks, resumable runs, account-error handling and the stat
 
 | Part | LongMemEval | Coding evaluation |
 |---|---|---|
-| `sandbox.py` | One history folder mounted read-only, an empty `/work` | Several history folders mounted read-only under `/home/agent`; the checkout read-only at `/work/<repo>`; a per-run `COCOMEM_DIR`. `CLAUDE_CODE_DISABLE_CLAUDE_MDS` is dropped, so the project's `CLAUDE.md` loads |
+| `sandbox.py` | One history folder mounted read-only, an empty `/work` | Several history folders mounted read-only under `/home/agent`; the checkouts read-only at their original paths; a per-run `COCOMEM_DIR`. `CLAUDE_CODE_DISABLE_CLAUDE_MDS` is dropped, so the project's `CLAUDE.md` loads |
 | Index | One per question and layout, mounted read-write | **One index for all runs.** It is built once from the snapshot with the seeded `identity.db`, checkpointed (`wal_checkpoint(TRUNCATE)`), hashed, and mounted file by file: `store.db` read-only, inside a fresh per-run folder that holds copies of `settings.yml` and the seeded `identity.db`, where SQLite can create its `-shm` file and cocomem its small files. Readers already open `store.db` with `mode=ro`. The hash is checked after every batch. The pilot proves this works; the fallback is a per-run copy of `store.db`, deleted after the run |
 | `ARM_SPECS` | Five arms; `ArmSpec(layout, cocomem, prompt_parts, out_of_box)` | Six arms; `ArmSpec` gains `history: bool` and `hooks: bool`. `layout` goes, since there is one |
-| `checks()` | Tools, skills, hooks, cwd, model, paths, network | The same, plus `gh` and `git fetch\|pull\|push` in the network pattern. Allowed paths are `/work`, `/home/agent` and `/tmp`. B3 must list the cocomem skill with no hook run; B2 must run `SessionStart`; no other arm may run a hook |
-| Clock | Not handled; `--since` found nothing in 2023 history | **`COCOMEM_NOW=T` in the cocomem arms.** The brief's windows (unfinished work: 48 hours; edited files and commands: 30 days) and `--since` are computed from the clock. Days after T, the brief would empty. This is a small read-side change to cocomem; `store.brief` already takes `now`. The fallback is a `libfaketime` shim on the `cocomem` command only. Claude Code's own date stays real, the same in every arm |
+| `checks()` | Tools, skills, hooks, cwd, model, paths, network | **The network check changes.** LongMemEval's pattern matches words such as `uv`, `pip`, `requests.` and any URL anywhere in a command, and a code repository is full of them (`cat uv.lock`, `git log --grep` on a PR URL). The new check looks at the program each command segment runs: `curl`, `wget`, `nc`, `ssh`, `scp`, `rsync`, `pip`, `uv`, `npm`, `npx`, `gh`, `git fetch`, `git pull`, `git push`, `git clone`, `git ls-remote`, and Python run with `-c` that imports `urllib`, `requests` or `socket`. The cwd must be the question's checkout. The allowed paths are the checkouts, `/home/agent` and `/tmp`. B3 must list the cocomem skill and run no hook; B2 must run `SessionStart`; no other arm may run a hook |
+| Clock | Not handled; `--since` found nothing in 2023 history | **`COCOMEM_NOW=T` in the cocomem arms.** The brief's windows (unfinished work: 48 hours; edited files and commands: 30 days) and `--since` are computed from the clock. Days after T, the brief's unfinished work would be empty, and its edited files and commands would lose a day each day; only its recent sessions have no window. This is a small read-side change to cocomem; `store.brief` already takes `now`. The fallback is a `libfaketime` shim on the `cocomem` command only. Claude Code's own date stays real, the same in every arm |
 | Prompts | `common.md` names the past | Neutral `common.md`; `a1.md` and `a2.md` name the home locations and formats |
 | `grade.py` | LongMemEval's yes/no prompts | Per-type prompts with key and rubric, a JSON verdict, and a deterministic pre-pass (section 7) |
 | `report.py` | Accuracy, McNemar, cost ratios | The same, plus the tags of section 4, the history-found rate, skill and brief use, and the public and private split |
@@ -272,7 +278,7 @@ The raw-file arms need `zstdcat` to read the compressed Codex sessions; it is in
 - Main run: a stratified random 15% of verdicts, at least 10 per arm and 5 per type, about 90.
 - Every disagreement between the deterministic match and the judge.
 
-The bar is 95% agreement overall and 90% in each type. A type below that gets a rewritten prompt, and all its verdicts in every arm are graded again, with a fresh sample checked. Judge changes are reported. The second check in section 4 uses the same judge prompts, so they are tested before the pilot.
+The bar is 95% agreement overall. In each type, at most one disagreement while its sample is under 20 verdicts, and 90% from 20 up. A type below that gets a rewritten prompt, and all its verdicts in every arm are graded again, with a fresh sample checked. Judge changes are reported. The second check in section 4 uses the same judge prompts, so they are tested before the pilot.
 
 ## 8. What is recorded and reported
 
@@ -293,19 +299,19 @@ Reported:
 - **Controls:** B2 and B3 against B1 on accuracy, cost and history access. Descriptive only, with 10 questions.
 - **Flip rate** from the repeats.
 
-**Power.** 90 paired history questions detect an accuracy difference of roughly 12 points or more; LongMemEval's 60 detected about 15. B2 against B1 is likely far larger. A2 against A1 may again be a cost result. B3 against B2 is the comparison most likely to land in the noise, so its cost and history-found rate matter as much as its accuracy.
+**Power.** The main comparisons use the 80 answerable history questions; abstention is reported apart, as in LongMemEval. 80 pairs detect an accuracy difference of roughly 13 points or more; LongMemEval's 60 detected about 15. B2 against B1 is likely far larger. A2 against A1 may again be a cost result. B3 against B2 is the comparison most likely to land in the noise, so its cost and history-found rate matter as much as its accuracy.
 
 ## 9. Runs
 
 | Stage | Runs | Gate to the next stage |
 |---|---|---|
-| Pilot | 12 questions (at least one per type, controls included) × 6 arms = 72 | All runs clean. The shared index works read-only. Hand check agrees with every judge verdict but at most 3. Cost per run measured |
+| Pilot | 12 questions (at least one per type, controls included) × 6 arms = 72 | All runs clean. The shared index works read-only. Hand check finds at most 3 disagreements, and at most 1 in any type. Cost per run measured |
 | Main | 100 × 6 = 600, the pilot's 72 included | All runs have a verdict or a recorded failure |
-| Repeats | 20 questions × 3 arms (A1, A2, B2) × 2 more = 120 | — |
+| Repeats | 20 questions × 4 arms (A1, A2, B2, B3) × 2 more = 160 | — |
 
 - Limits per run: 20 minutes and a $5 Claude Code cost cap, as in LongMemEval. Account errors stop the batch without a result.
 - Concurrency: 4 runs at a time.
-- **Subscription or API key:** decided from the pilot by the LongMemEval rule (benchmark_plan.md section 8). Measure usage before and after the pilot, then scale by (600 + 120) / 72, about 10. One thing more here: the account's data-use setting matters, because the runs send private history to the model (section 11).
+- **Subscription or API key:** decided from the pilot by the LongMemEval rule (benchmark_plan.md section 8). Measure usage before and after the pilot, then scale by (600 + 160) / 72, about 10.6. One thing more here: the account's data-use setting matters, because the runs send private history to the model (section 11).
 
 ## 10. Cost and time
 
@@ -328,13 +334,13 @@ Scaled from the LongMemEval slice: $6.54 for 300 runs ($0.022 per run on average
 | Stage | Calls | Estimate |
 |---|---|---|
 | Drafting (about 300 candidates, no tools) | 300 | $10 |
-| Second check and probe (about 150 questions) | 300 | $15 |
+| Second check (about 150 Opus runs reading raw lines, about $0.25 each) and probe (150, no tools) | 300 | $40 |
 | Main run, the pilot's 72 included | 600 | $58 |
-| Repeats | 120 | $15 |
-| Judge, about 870 verdicts at $0.012 (twice LongMemEval: longer answers and keys): 720 runs and 150 second-check comparisons | 870 | $10 |
-| **Total** | | **about $110**. Budget up to $250 in case the factors are twice too low. A prompt change after the pilot adds about $7 for the replaced pilot questions |
+| Repeats | 160 | $20 |
+| Judge, about 910 verdicts at $0.012 (twice LongMemEval: longer answers and keys): 760 runs and 150 second-check comparisons | 910 | $11 |
+| **Total** | | **about $140**. Budget up to $300 in case the factors are twice too low. A prompt change after the pilot adds about $7 for the replaced pilot questions |
 
-- **Tokens:** about 75M, mostly cache reads, ten times the slice.
+- **Tokens:** about 90M, mostly cache reads, about twelve times the slice.
 - **Machine time:**
   - snapshot copy: a few minutes;
   - index build: one or two minutes (the first scan of the full history took 64 s, design.md section 3);
@@ -427,7 +433,7 @@ As in LongMemEval, the scripts read untrusted data (here, private logs and model
 1. The index check passes for the snapshot, and the shared index's hash did not change across runs.
 2. 100 questions are frozen, each with raw evidence, a second check and the review section 4 requires.
 3. No run read outside its allowed paths or reached the network other than the model API.
-4. All 720 main and repeat runs have a verdict or a recorded failure.
+4. All 760 main and repeat runs have a verdict or a recorded failure.
 5. The hand check meets the bar in section 7.
 6. The public report exists with intervals, and `check_clean.py` passes on everything committed.
 
