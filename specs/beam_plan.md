@@ -2,6 +2,8 @@
 
 Status: built and run with the recommended decisions (section 15). The harness is in `bench/longmemeval/` (`beam_*.py`, `prompts/beam/`, `slice-beam.json`). The pilot ran and passed its conditions (section 17); the slice ran (section 18). The dataset facts and the measurements in sections 2 to 4 were checked on 2026-12-08 against the sources named there; section 10's numbers are the estimates made before the pilot.
 
+**Current results:** BEAM 1M and 10M on cocomem 0.1.2 from PyPI, three runs per cell with Sonnet 5.5 and Opus 5.5, out of the box (B2 against B1) first. They are in [benchmark_plan.md](benchmark_plan.md), section 18, and supersede the BEAM numbers below.
+
 This plan reuses the LongMemEval harness (`bench/longmemeval/`) and its method: sandbox, arms, judge through `claude -p`, and reports ([benchmark_plan.md](benchmark_plan.md)). It covers only what BEAM changes.
 
 ## Why BEAM
