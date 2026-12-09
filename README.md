@@ -4,6 +4,49 @@ Search the session history of your coding agents. The agent never has to "save a
 
 cocomem indexes the session logs that Claude Code and Codex already write, keeps the index current while sessions run, and lets an agent search, read and query that history. It runs on your machine and uses no model. It is built on [CocoIndex](https://github.com/cocoindex-io/cocoindex). Your sessions and the index never leave your machine; the only network traffic is a few anonymous usage events that CocoIndex sends, which you can turn off (see [Usage events](#usage-events)).
 
+## Why
+
+Claude Code and Codex write every session to disk while it runs: each prompt, answer, tool call and tool result. A new session reads none of it, and a long session that gets compacted keeps only a summary of its own earlier turns. Several things are left on disk where the agent doesn't see them:
+
+- why a test was flaky last week;
+- what you decided about a design;
+- the command that finally worked.
+
+With cocomem, the agent finds them itself:
+
+- **Ask about past work in an ordinary prompt.** Ask why a file changed or how something was fixed before. The agent searches its earlier sessions and reads the conversation around what it finds; nobody has to dig up or paste an old transcript.
+- **What you said before still counts.** At the start of each session the agent is told to check what you said earlier on the topic of a new request. So "use pnpm" or "keep commits small" from last week still applies (see [below](#the-users-words-count-other-text-is-a-record)).
+- **Compaction loses less.** After a compaction, the agent can read back its own earlier turns, word for word.
+- **Nothing to curate.** There are no memory files to write or prune. Extracting memories decides what matters before anyone knows the question; searching the full log decides when the question comes.
+
+## Does it help?
+
+We ran Claude Code on two long-term memory benchmarks, LongMemEval and BEAM, set up as a user gets it out of the box:
+
+- each history is written as Claude Code session files in Claude Code's own folder;
+- the prompt says an earlier conversation exists, but not where;
+- `CLAUDE.md` files and auto memory are off, so the logs are the only history.
+
+Every question ran three times, on cocomem 0.1.2; 0.1.3 changes only how CocoIndex's usage events are tagged and turned off. LongMemEval has 60 questions, and its scores are questions right; BEAM has 100 questions at each size, scored from 0 to 1.
+
+| Benchmark | Sonnet 5.5 alone | Sonnet 5.5 with cocomem | Opus 5.5 alone | Opus 5.5 with cocomem |
+|---|---|---|---|---|
+| LongMemEval V1-S (about 50 chat sessions of history) | 12.0 | 56.3 | 22.7 | 58.0 |
+| LongMemEval V1-M (10× the history) | 11.7 | 54.0 | 22.3 | 57.3 |
+| BEAM 1M (conversations of about 1M tokens) | 0.28 | 0.69 | 0.31 | 0.74 |
+| BEAM 10M (conversations of about 10M tokens) | 0.18 | 0.59 | 0.22 | 0.67 |
+
+- **Alone, Claude Code seldom looks.** It looked at its history in at most a third of the runs, and almost never on BEAM's long conversations. The rest it answered from nothing.
+- **With cocomem installed, it looked in every run.** That is also why it costs more than going without: it reads history the agent otherwise skips.
+- **Against an agent told where the raw logs are,** cocomem costs 0.5 to 0.8 as much.
+  - With Opus 5.5 it scores about the same on three of the four benchmarks, and 0.04 lower on BEAM 10M.
+  - With Sonnet 5.5 it is level on V1-S and behind on the other three, most on BEAM 10M (0.10).
+
+**Where to read more:**
+
+- **The full results:** [specs/benchmark_plan.md](specs/benchmark_plan.md), section 18, has the setup, every number with its 95% interval and cost, and the checks. The harness is in [`bench/longmemeval/`](bench/longmemeval/).
+- **The walk-through:** the [announcement post](https://cocoindex.io/blogs/cocomem/).
+- **The idea:** it comes from [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory), which found that an agent searching its own raw event log beats or matches specialised memory systems.
 
 ## Install and set up
 
