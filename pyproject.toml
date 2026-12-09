@@ -53,7 +53,7 @@ version-file = "src/cocomem/_version.py"
 packages = ["src/cocomem"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/README.md"]
+include = ["/src", "/README.md", "/LICENSE"]
 
 [dependency-groups]
 dev = [

@@ -87,3 +87,7 @@ Design documents are in [`specs/`](specs/): the [proposal](specs/product_proposa
 ## Not in this version
 
 Windows; embeddings and LLM summaries; Copilot Chat, Gemini CLI, opencode and Cursor.
+
+## License
+
+Apache-2.0
