@@ -270,6 +270,9 @@ bench/longmemeval/
   run.py          question x arm -> transcript, answer, usage, checks
   grade.py        answer -> verdict
   report.py       tables and tests, as Markdown
+  compare.py      paired comparisons across arms, models and cocomem versions; recomputes
+                  the numbers the plans report (compare.py --list)
+  comparisons.json  the run folders behind each cell, and the reports compare.py prints
   prompts/        the frozen prompts
   slice.json      the 60 question ids, the pilot and the seed
 ```
@@ -386,6 +389,7 @@ Both are in cocomem pull request #5. The runs use its head commit, `5d3b03a`, in
   - **Arms without cocomem (a0, a1, b1):** Sonnet's earlier runs: three runs each on V1-S, V1-M and BEAM 10M, one run on BEAM 1M.
   - **B2 on V1-M and BEAM, both models:** the runs on #15's head `b46e69a` from the look-back round (`specs/lookback_plan.md`, section 11). That head has the same code as `49ba85e`.
 - **Judges:** as before.
+- **Recomputing:** `bench/longmemeval/compare.py opus-17` recomputes every number in this section from the run folders. `comparisons.json` names the runs behind each cell. The intervals in the differences table are its own (seed 0, 5,000 resamples, as `beam_report.py`); a first version of this section used another seed, and some interval ends differ from it by up to one question on LongMemEval and 0.002 on BEAM.
 
 **Checks.**
 - All 1,300 runs pass their checks except three on BEAM 10M preference questions, where Opus ran `pip install` (fastapi, numpy) to build what was asked. That breaks the no-package-fetch rule but reaches no data host. Their scores are kept.
@@ -416,10 +420,10 @@ Both are in cocomem pull request #5. The runs use its head commit, `5d3b03a`, in
 
 | | Sonnet a2 − a1 | Sonnet b2 − a1 | Opus a2 − a1 | Opus b2 − a1 |
 |---|---|---|---|---|
-| V1-S | +1.7 (−0.3 to +4.7) | +0.7 (−2.0 to +3.3) | −1.0 (−3.0 to 0.0) | 0.0 (−3.0 to +3.0) |
-| V1-M | +0.7 (−2.7 to +4.3) | −1.3 (−4.3 to +1.3) | 0.0 (−3.0 to +3.0) | −1.0 (−5.0 to +2.0) |
-| BEAM 1M | −0.033 (−0.060 to −0.005) | −0.029 (−0.053 to −0.004) | −0.001 (−0.051 to +0.050) | −0.001 (−0.041 to +0.038) |
-| BEAM 10M | −0.066 (−0.093 to −0.042) | −0.051 (−0.095 to −0.005) | −0.052 (−0.114 to +0.007) | +0.001 (−0.056 to +0.053) |
+| V1-S | +1.7 (−0.3 to +4.3) | +0.7 (−2.3 to +3.3) | −1.0 (−3.0 to 0.0) | 0.0 (−3.0 to +3.0) |
+| V1-M | +0.7 (−3.0 to +4.3) | −1.3 (−4.3 to +1.3) | 0.0 (−3.0 to +3.0) | −1.0 (−4.0 to +2.0) |
+| BEAM 1M | −0.033 (−0.060 to −0.005) | −0.029 (−0.052 to −0.004) | −0.001 (−0.051 to +0.051) | −0.001 (−0.040 to +0.037) |
+| BEAM 10M | −0.066 (−0.093 to −0.042) | −0.051 (−0.095 to −0.005) | −0.052 (−0.113 to +0.006) | +0.001 (−0.058 to +0.053) |
 
 **What it shows.**
 - **With Opus, installed cocomem matches raw files everywhere.** On BEAM 10M it scores 0.713 against 0.713 at about half the cost ($0.127 against $0.258). With Sonnet it trails raw files on BEAM by 0.03 to 0.05.
