@@ -426,4 +426,22 @@ Both are in cocomem pull request #5. The runs use its head commit, `5d3b03a`, in
 - **Opus gains most where the search is harder.** The cocomem arms rise 0.04 to 0.08 on BEAM, against 0.03 for raw files.
 - **cocomem named in the prompt (a2) still trails raw files on BEAM 10M with Opus,** by 0.052. Installed cocomem (b2) does not. By question type, a2's losses are in contradiction resolution, instruction following and temporal reasoning. b2 differs from a2 in two ways: the session-start brief tells the agent to look up earlier requests, and the history sits where Claude Code keeps it.
 - **Out of the box, Opus looks through Claude Code's history folder on its own more often than Sonnet:** b1 scores 24 of 57 against 8.3. Installing cocomem still adds 31 questions with Opus, against 45.7 with Sonnet.
-- **Sonnet's a2 on BEAM 10M dropped a little from `b8dc973` to `main`:** 0.619 against 0.657, 0.658 and 0.635 in the earlier three runs; −0.031 (−0.056 to −0.004) against their mean. The skill text a2 reads in its prompt changed in between (#10, #12, #13 and #15). With one run, this is noted, not chased.
+- **Sonnet's a2 on BEAM 10M dropped a little from `b8dc973` to `main`:** 0.619 against 0.657, 0.658 and 0.635 in the earlier three runs; −0.031 (−0.056 to −0.004) against their mean. See below.
+
+**Why Sonnet's a2 dropped, and why it is accepted.**
+
+The skill text a2 reads in its prompt changed in between (#10, #12, #13 and #15). One change was made on purpose to avoid fitting the benchmark: #15 took the question types out of the "rest of the matches" line. Both `search`'s output ("a question about every match (how many, list all, in what order)") and the skill (which added "summarize") became "an answer that depends on every match needs the rest". The list named BEAM's own question types (`lookback_plan.md`, section 10).
+
+The runs show the nudge got weaker:
+
+| Sonnet a2 runs where a search was cut | `b8dc973` (three runs) | `main` (one run) |
+|---|---|---|
+| Then fetched the rest: multi-session, event-ordering and summary questions | 31 of 44 (70%) | 7 of 14 (50%) |
+| Then fetched the rest: other question types | 94 of 178 (53%) | 24 of 55 (44%) |
+
+But the loss is not where the list pointed:
+- On the multi-session, event-ordering and summary questions together, a2 scores 0.46 before and 0.47 after.
+- It lost most on information extraction (0.72 to 0.65) and preference following (0.76 to 0.65), 10 questions each, from one run.
+- Part of the drop may be noise. Other skill changes in the same span, such as the look-up of the user's earlier prompts, may also play a part.
+
+Either way, it is the cost of keeping benchmark-shaped wording out of cocomem's guidance, and it is accepted. There is no Opus run of a2 on `b8dc973`, so whether Opus shows the same drop is not known.

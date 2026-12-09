@@ -260,6 +260,8 @@ Preferences on V1-M are stated in passing, without marker words. An empty or unr
 
 `--instructions`, the ranked short page and the "rest of the matches" line stay as tools. They are described, not prescribed. The wording was written without looking at benchmark data.
 
+The same rule reaches past the look-back text. The "rest of the matches" line, which `search` prints when it cuts its results and the skill and MCP texts repeat, named question types: "how many, list all, in what order", with "summarize" added in the skill. Those are BEAM's question types: #6 added them while measuring on BEAM (`beam_plan.md`, section 19). Layer 3 keeps the rule and drops the list: "an answer that depends on every match needs the rest". This is a deliberate trade. A model that relied on the list may fetch the rest less often; `benchmark_plan.md`, section 17 measures this.
+
 **Arms.**
 - B2 only, one run per cell.
 - Versions: baseline `b8dc973`, layer 2c `ee577e3`, layer 3.

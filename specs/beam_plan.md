@@ -446,6 +446,8 @@ The rubric score (the article's protocol) tells the same story within 0.03 every
 
 **Reading.** The change did what it was built to do: agents now list every match. But on this benchmark, at one run per question, it did not measurably close the 10M gap, and B2 stays furthest behind. What remains looks like how agents use what they find (aggregation, abstention, following an instruction from long ago), not whether they find it. Repeats of A1, A2 and B2 at 10M would tell whether the remaining −0.04 to −0.11 is real.
 
+**Later.** cocomem #15 kept this change but took the question types out of its wording. The line now reads "an answer that depends on every match needs the rest", in `search`'s output and in the skill and MCP texts. The list ("how many, list all, in what order", with "summarize" in the skill) named BEAM's own question types, and wording tuned on a benchmark's questions fits that benchmark (`lookback_plan.md`, sections 9 to 11). `benchmark_plan.md`, section 17 measures what the change cost.
+
 ## 20. Three runs at 10M on cocomem `b8dc973`
 
 Two more runs of BEAM 10M in A1, A2 and B2, combined with section 19's run: 900 runs, three for each of the 100 questions and three arms. All clean, all graded. One A1 run reached the network: asked to build a logging service, it downloaded pip from PyPI and installed FastAPI to test its code. It reached no host of the benchmark's data, so its score stands; the report lists it. `beam_report.py` now combines several runs: each question's scores and pass rate are means over its runs, its effort is the median, and the paired test is a sign test over questions. Report: `~/cocomem-bench/runs/beam-10m-v2x3-report.md`.
