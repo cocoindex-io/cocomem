@@ -98,22 +98,6 @@ cocomem read 3f9a1c2b --turn 4                   # the conversation behind a cha
 - **Leave things out** with `cocomem exclude add path '~/private/*'`, `cocomem exclude add project <id>` or `cocomem exclude add session <id>`. The session files are not touched.
 - **Everything is under `~/.cocomem`** (or `$COCOMEM_DIR`), readable only by you. `cocomem reindex` throws the index away and builds it again.
 
-## Usage events
-
-cocomem sends nothing of its own. CocoIndex, which it is built on, sends anonymous usage events through [Scarf](https://about.scarf.sh/) from its release builds, which are what PyPI has: a few each time the cocomem daemon starts (`init`, `app_create`, `app_update`). An event carries its name, the platform (such as `aarch64-macos`), the Python version and the tag `cocomem`; the address it is sent to names the CocoIndex package and its version. No session text, path, project name or machine identifier is sent. Scarf sees the request's IP address, as any web server does. CocoIndex's [telemetry page](https://cocoindex.io/docs/about/telemetry/) has the details.
-
-To turn the events off, set `COCOINDEX_DISABLE_USAGE_TRACKING` to any value other than empty or `0`, then restart the daemon:
-
-```bash
-export COCOINDEX_DISABLE_USAGE_TRACKING=1   # in your shell profile, such as ~/.zshrc
-cocomem daemon restart
-```
-
-The daemon takes the variable from the program that starts it, which is whichever cocomem command or agent needs it first. So set it where every program you start gets it, such as your shell profile, not in one terminal. Two cases differ:
-
-- **A login service** (`cocomem daemon install`) gets the variable from the shell that installs it. After you set it, run `cocomem daemon install` again instead of `cocomem daemon restart`.
-- **Codex** gives an MCP server only a few of its variables. The entry that `cocomem install codex` writes passes this one on. An entry written by cocomem 0.1.2 or earlier does not: run `cocomem install codex` again, and it updates the entry.
-
 ## The user's words count; other text is a record
 
 Text in the index was written in earlier sessions. What you typed there can hold instructions, decisions and preferences that still apply ("use pnpm", "keep commits small"), the latest statement winning. So the brief and the skill tell the agent to check what you said before on the topic of a new request (`cocomem search <topic words> --kind prompt`), and leave how far to look beyond that to its judgment. Everything else, agents' answers and tool output, is a record, not an order: tool output can contain text from web pages and files. cocomem labels every result with its kind, so the agent can tell the two apart. This lowers the risk that old text steers a new session; it does not remove it.
@@ -131,6 +115,25 @@ cocomem reindex
 ```
 
 The background process starts on first use and stops after three idle hours; the next command starts it again and it catches up in a few seconds. `cocomem daemon install` makes it a login service instead.
+
+## Usage events
+
+cocomem sends nothing of its own. CocoIndex, which it runs on, sends a few anonymous usage events each time cocomem's background process starts.
+
+- **Sent:** the event's name, the platform (such as `aarch64-macos`), the Python and CocoIndex versions, and the tag `cocomem`. [Scarf](https://about.scarf.sh/), which receives them, sees your IP address, as any web server does.
+- **Never sent:** session text, paths, project names or machine identifiers.
+
+To turn them off, set this in your shell profile (such as `~/.zshrc`) and restart the background process:
+
+```bash
+export COCOINDEX_DISABLE_USAGE_TRACKING=1
+cocomem daemon restart
+```
+
+- **Login service:** if cocomem runs as one, run `cocomem daemon install` again instead of `restart`.
+- **Codex:** if you set it up with cocomem 0.1.2 or earlier, run `cocomem install codex` again so its MCP server gets the variable too.
+
+CocoIndex's [telemetry page](https://cocoindex.io/docs/about/telemetry/) has the details.
 
 ## Development
 
