@@ -284,3 +284,61 @@ Preferences on V1-M are stated in passing, without marker words. An empty or unr
 - **Either way, the look-back change has to help on the held-out set:** the shipped version's gain over the baseline on the 1M target questions has to be above zero on both models. If it is not, report that rather than ship.
 
 **Harness.** `run.py` now refuses to add runs to a folder made with another model or effort.
+
+## 11. Result of layer 3 (cocomem #15, `b46e69a`, merged as `49ba85e`)
+
+**What ran:** 1,640 B2 runs, one per cell, both models at high effort:
+- Layer 3 on both models.
+- Layer 2c and the baseline on Opus.
+- Layer 2c and the baseline's 1M look-back questions on Sonnet.
+
+Sonnet's earlier baseline (three runs) and layer 2c (two runs) complete the table.
+
+Every run passes its checks but two. Both are on `b10m-03-preference_following-2` (layer 3 on Sonnet, the baseline on Opus), where the agent ran `pip install flask` to build what the question asked for. That breaks the harness's no-package-fetch rule but reaches no data host. Their scores are kept.
+
+The weekly limits of three subscription accounts stopped the batch twice. The runs cut off then were set aside, and each batch resumed where it stopped. The code merged as `49ba85e` is identical to the measured `b46e69a`; they differ only in the benchmark files of #3.
+
+**Scores** (official score on BEAM; questions right on V1-M):
+
+| | Sonnet baseline | Sonnet 2c | Sonnet 3 | Opus baseline | Opus 2c | Opus 3 |
+|---|---|---|---|---|---|---|
+| BEAM 10M, 40 target questions | 0.564 | 0.674 | 0.600 | 0.644 | 0.800 | 0.765 |
+| BEAM 10M, other eight types (80) | 0.619 | 0.590 | 0.630 | 0.617 | 0.679 | 0.693 |
+| BEAM 1M (held out), 40 target questions | 0.713 | 0.852 | 0.789 | 0.800 | 0.865 | 0.866 |
+| BEAM 1M (held out), other eight types (80) | 0.667 | 0.703 | 0.645 | 0.726 | 0.723 | 0.705 |
+| LongMemEval V1-M, right of 60 | 50.0 | 56.0 | 55 | 58 | 56 | 57 |
+| Target runs that saw the evidence, 1M | 5 of 40 | 32 | 17 | 17 | 31 | 23 |
+| Median cost per B2 run, 10M | $0.061 | $0.062 | $0.057 | $0.148 | $0.146 | $0.125 |
+
+Runs per cell:
+- Sonnet baseline: three on 10M and V1-M; one on the 1M slice (`beam-1m-v2`) and one on the 1M look-back questions.
+- Sonnet 2c: two on 10M and V1-M, one on 1M.
+- Every other cell: one.
+
+**Differences on the target questions,** 10M and 1M pooled (80 questions, 95% intervals resampled by conversation):
+
+| | Sonnet | Opus |
+|---|---|---|
+| Layer 3 minus 2c | −0.069 (−0.115 to −0.018) | −0.017 (−0.067 to +0.033) |
+| Layer 3 minus baseline | +0.056 (−0.018 to +0.130) | +0.093 (+0.052 to +0.135) |
+| Layer 2c minus baseline | +0.125 (+0.071 to +0.181) | +0.110 (+0.052 to +0.172) |
+| Held out (1M only): layer 3 minus baseline | +0.076 (−0.013 to +0.169) | +0.066 (+0.010 to +0.117) |
+
+On V1-M, layer 3 and layer 2c differ on 6 questions on Sonnet (3 each way) and 3 on Opus (1 against 2); neither model shows a difference.
+
+**What it shows.**
+- **On Sonnet,** layer 2c's detail helps. Layer 3 is clearly worse than 2c on the target questions, and the held-out set points the same way (−0.064, −0.143 to +0.021).
+- **On Opus,** the two wordings are level everywhere, and layer 3 costs about 15% less per run.
+- **The detail does not hurt the stronger model.** That part of the hypothesis is not borne out.
+- **Most of layer 2c's edge is finding BEAM's planted standing rules.** On 1M, 2c's runs saw the evidence 32 and 31 times in 40, against layer 3's 17 and 23. BEAM writes those rules in a fixed style that `--instructions`' marker words match. The held-out set guards against fitting to the questions, not to that style. On V1-M, where preferences come up in passing, the two wordings are level.
+- **Opus without any look-back wording already scores 58 of 60 on V1-M;** neither wording improves on that.
+
+**Against section 10's rule.**
+- Layer 3 is clearly worse than layer 2c on Sonnet's 10M target questions (−0.074, −0.127 to −0.027), so the rule says to keep layer 2c.
+- Layer 3 passes the held-out check: its gain over the baseline on the 1M target questions is above zero on both models.
+
+**Decision.** The user kept layer 3: `main` stays on #15's principles-only wording, and #13 and #14 were closed as superseded (#13's ranking is in `main` through #15). This overrides the rule, and the cost is about 0.07 on Sonnet's instruction and preference questions. The considerations on the table were:
+- On the stronger model the wordings are level.
+- On V1-M they are level on both models.
+- Layer 2c's edge rests largely on BEAM's style of planted rules.
+- Layer 3 is shorter, cheaper on Opus, and was written without tuning to the benchmark.
