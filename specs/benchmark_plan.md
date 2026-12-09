@@ -370,3 +370,60 @@ Both are in cocomem pull request #5. The runs use its head commit, `5d3b03a`, in
 **Size** (estimate, from the single runs): about 23M tokens, $20 for V1-S and $20 for V1-M at Claude Code's API-price estimate, plus about $9 for the judge; about an hour of running at 4 runs at a time.
 
 **Result.** See "Main results" at the top. Three reads outside the run's folders were noted (`/home` twice, `/root/.claude` once, all in arms without cocomem); none found anything beyond the run's own history.
+
+## 17. Opus 5.5 beside Sonnet 5.5, on cocomem `main`
+
+**Why.** Every result above used Sonnet 5.5 as the answering model. This section adds Opus 5.5, the stronger model, at the same high effort.
+
+**What ran:** one run per arm on cocomem `49ba85e` (`main` with #15), 1,300 runs in all.
+- **Opus:**
+  - V1-S: all five arms.
+  - V1-M: a1 and a2.
+  - BEAM 1M: a0, a1 and a2.
+  - BEAM 10M: a1 and a2.
+- **Sonnet:** a2 on all four benchmarks, and b2 on V1-S, so that every cocomem arm runs on the same cocomem in both models.
+- **Reused:**
+  - **Arms without cocomem (a0, a1, b1):** Sonnet's earlier runs: three runs each on V1-S, V1-M and BEAM 10M, one run on BEAM 1M.
+  - **B2 on V1-M and BEAM, both models:** the runs on #15's head `b46e69a` from the look-back round (`specs/lookback_plan.md`, section 11). That head has the same code as `49ba85e`.
+- **Judges:** as before.
+
+**Checks.**
+- All 1,300 runs pass their checks except three on BEAM 10M preference questions, where Opus ran `pip install` (fastapi, numpy) to build what was asked. That breaks the no-package-fetch rule but reaches no data host. Their scores are kept.
+- Rebuilding the indexes on `main` changed the fingerprints of the 120 V1-S indexes and V1-M's 60 A-layout indexes. Those were last built before the harness renamed its source from `lme` to `history`. Row by row, the only difference is that label; every history's events are now identical in both layouts.
+- Sonnet's earlier V1-S and V1-M cocomem runs saw the old label. The cocomem arms here were rerun, so this comparison does not depend on it.
+
+**Accuracy.**
+- LongMemEval: answerable questions right, of 57. Every arm in both models also got all 3 abstention questions right.
+- BEAM: mean official score over the 100 slice questions.
+
+| Arm | V1-S Sonnet | V1-S Opus | V1-M Sonnet | V1-M Opus | 1M Sonnet | 1M Opus | 10M Sonnet | 10M Opus |
+|---|---|---|---|---|---|---|---|---|
+| a0 no history | 2.0 | 3 | | | 0.289 | 0.283 | | |
+| a1 raw files, named | 53.3 | 55 | 53.3 | 55 | 0.709 | 0.738 | 0.685 | 0.713 |
+| a2 cocomem, named | 55 | 54 | 54 | 55 | 0.676 | 0.737 | 0.619 | 0.661 |
+| b1 raw files, out of the box | 8.3 | 24 | | | | | | |
+| b2 cocomem installed | 54 | 55 | 52 | 54 | 0.681 | 0.737 | 0.634 | 0.713 |
+
+**Median cost per run** (Claude Code's estimate):
+
+| Arm | V1-S Sonnet | V1-S Opus | V1-M Sonnet | V1-M Opus | 1M Sonnet | 1M Opus | 10M Sonnet | 10M Opus |
+|---|---|---|---|---|---|---|---|---|
+| a1 | $0.033 | $0.056 | $0.042 | $0.065 | $0.093 | $0.188 | $0.104 | $0.258 |
+| a2 | $0.019 | $0.041 | $0.021 | $0.047 | $0.057 | $0.118 | $0.062 | $0.125 |
+| b2 | $0.023 | $0.050 | $0.027 | $0.067 | $0.055 | $0.138 | $0.059 | $0.127 |
+
+**cocomem against raw files,** paired by question. The 95% intervals are resampled by question on LongMemEval (in questions of 60) and by conversation on BEAM.
+
+| | Sonnet a2 − a1 | Sonnet b2 − a1 | Opus a2 − a1 | Opus b2 − a1 |
+|---|---|---|---|---|
+| V1-S | +1.7 (−0.3 to +4.7) | +0.7 (−2.0 to +3.3) | −1.0 (−3.0 to 0.0) | 0.0 (−3.0 to +3.0) |
+| V1-M | +0.7 (−2.7 to +4.3) | −1.3 (−4.3 to +1.3) | 0.0 (−3.0 to +3.0) | −1.0 (−5.0 to +2.0) |
+| BEAM 1M | −0.033 (−0.060 to −0.005) | −0.029 (−0.053 to −0.004) | −0.001 (−0.051 to +0.050) | −0.001 (−0.041 to +0.038) |
+| BEAM 10M | −0.066 (−0.093 to −0.042) | −0.051 (−0.095 to −0.005) | −0.052 (−0.114 to +0.007) | +0.001 (−0.056 to +0.053) |
+
+**What it shows.**
+- **With Opus, installed cocomem matches raw files everywhere.** On BEAM 10M it scores 0.713 against 0.713 at about half the cost ($0.127 against $0.258). With Sonnet it trails raw files on BEAM by 0.03 to 0.05.
+- **Opus gains most where the search is harder.** The cocomem arms rise 0.04 to 0.08 on BEAM, against 0.03 for raw files.
+- **cocomem named in the prompt (a2) still trails raw files on BEAM 10M with Opus,** by 0.052. Installed cocomem (b2) does not. By question type, a2's losses are in contradiction resolution, instruction following and temporal reasoning. b2 differs from a2 in two ways: the session-start brief tells the agent to look up earlier requests, and the history sits where Claude Code keeps it.
+- **Out of the box, Opus looks through Claude Code's history folder on its own more often than Sonnet:** b1 scores 24 of 57 against 8.3. Installing cocomem still adds 31 questions with Opus, against 45.7 with Sonnet.
+- **Sonnet's a2 on BEAM 10M dropped a little from `b8dc973` to `main`:** 0.619 against 0.657, 0.658 and 0.635 in the earlier three runs; −0.031 (−0.056 to −0.004) against their mean. The skill text a2 reads in its prompt changed in between (#10, #12, #13 and #15). With one run, this is noted, not chased.
