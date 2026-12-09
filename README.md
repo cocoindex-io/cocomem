@@ -2,7 +2,7 @@
 
 Search the session history of your coding agents. The agent never has to "save a memory". The log is the memory; cocomem makes it cheap to search.
 
-cocomem indexes the session logs that Claude Code and Codex already write, keeps the index current while sessions run, and lets an agent search, read and query that history. It runs on your machine and uses no model. It is built on [CocoIndex](https://github.com/cocoindex-io/cocoindex). Your sessions and the index never leave your machine; the only network traffic is a few anonymous usage events that CocoIndex sends, which you can turn off (see [Usage events](#usage-events)).
+cocomem indexes the session logs that Claude Code and Codex already write, keeps the index current while sessions run, and lets an agent search, read and query that history. It runs on your machine and uses no model. It is built on [CocoIndex](https://github.com/cocoindex-io/cocoindex). Your sessions and the index never leave your machine; the only network traffic is a few anonymous usage events that CocoIndex sends. CocoIndex's [telemetry page](https://cocoindex.io/docs/about/telemetry/) says what they contain and how to turn them off.
 
 ## Why
 
@@ -99,21 +99,6 @@ cocomem reindex
 ```
 
 The background process starts on first use and stops after three idle hours; the next command starts it again and it catches up in a few seconds. `cocomem daemon install` makes it a login service instead.
-
-## Usage events
-
-cocomem itself sends nothing. CocoIndex, which cocomem runs on, sends a few anonymous usage events each time cocomem's background process starts. Each event includes the event name, the platform (such as `aarch64-macos`), the Python and CocoIndex versions, and the tag `cocomem`. It never includes session text, paths, project names or machine identifiers. The events go to [Scarf](https://about.scarf.sh/), which sees your IP address as any web server does.
-
-To turn them off, add this to your shell profile (such as `~/.zshrc`) and restart the background process:
-
-```bash
-export COCOINDEX_DISABLE_USAGE_TRACKING=1
-cocomem daemon restart
-```
-
-If cocomem runs as a login service, run `cocomem daemon install` again instead of `cocomem daemon restart`. If you set up Codex with cocomem 0.1.2 or earlier, run `cocomem install codex` again so Codex passes the variable to cocomem.
-
-Details are on CocoIndex's [telemetry page](https://cocoindex.io/docs/about/telemetry/).
 
 ## Development
 
