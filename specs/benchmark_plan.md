@@ -296,10 +296,28 @@ $B/venv/bin/python -I $S/build_index.py --layout home --jobs 8
 $B/venv/bin/python -I $S/run.py --run m-slice --arms a1,a2,b2 --concurrency 4
 ```
 
+**The cocomem under test comes from PyPI** since the 0.1.2 grid (section 18). Install it, then rebuild both layouts of every split you run:
+
+```bash
+uv pip install --python $B/venv/bin/python --reinstall-package cocomem cocomem==0.1.2
+```
+
+Each run of a cocomem arm records:
+- `cocomem_version`;
+- `cocomem_source`: "pypi" when installed from the index, otherwise the local source it was built from;
+- `skill_sha256`: the skill text the arm sees, in its prompt (A2) or installed (B2).
+
+Earlier runs installed cocomem from a checkout of this repository.
+
 ## 13. Done when
 
 1. The conversion check passes for all 60 questions.
 2. No run read a path outside its work directory or reached the network other than the model API.
+   - **Index builds did, before the 0.1.2 grid.** CocoIndex's release builds send anonymous usage events when an index updates, unless `COCOINDEX_DISABLE_USAGE_TRACKING=1` is set.
+   - Traced on 2026-12-09:
+     - a build in the sandbox connected six times to outside addresses, and none with the variable set;
+     - `cocomem search`, `sessions` and `brief` connected to nothing, so the agents' runs were not affected.
+   - The sandbox now sets the variable for every process, builds included.
 3. All 260 runs have a transcript and a verdict, or a recorded failure.
 4. A hand check of 30 verdicts, 10 per arm, agrees with the judge on at least 28.
 5. The report in section 9 exists, with the intervals.
