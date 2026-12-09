@@ -2,7 +2,39 @@
 
 This plan covers LongMemEval V1-S and V1-M; both have run, V1-M on the same 60 questions with V1-S's harness (section 15). The section after the results says which benchmarks we run and why. BEAM has its own plan, [beam_plan.md](beam_plan.md).
 
-## Main results: three runs on the fixed commit
+## Main results: cocomem 0.1.2 from PyPI, three runs per cell (section 18)
+
+**Setup.**
+- cocomem 0.1.2, installed from PyPI.
+- Sonnet 5.5 and Opus 5.5 at high effort.
+- Three runs of every question, on four benchmarks: LongMemEval V1-S and V1-M (60 questions each) and the BEAM 1M and 10M slices (100 each).
+
+**The comparison that matters is out of the box:** the history in Claude Code's own folder, nothing in the prompt about it. B1 has raw files only; B2 has cocomem installed.
+
+| Benchmark, model | B1 raw files | B2 cocomem | B2 − B1 (95%) | B1 runs that looked at the history | Cost B2 / B1 |
+|---|---|---|---|---|---|
+| V1-S, Sonnet | 12.0 of 60 | 56.3 | +44.3 (+38.7 to +49.7) | 24 of 180 | 1.74 |
+| V1-S, Opus | 22.7 | 58.0 | +35.3 (+28.7 to +41.7) | 56 of 180 | 1.51 |
+| V1-M, Sonnet | 11.7 | 54.0 | +42.3 (+36.3 to +48.0) | 22 of 180 | 1.98 |
+| V1-M, Opus | 22.3 | 57.3 | +35.0 (+29.0 to +41.0) | 55 of 180 | 1.88 |
+| BEAM 1M, Sonnet | 0.283 | 0.693 | +0.411 (+0.340 to +0.484) | 0 of 300 | 6.31 |
+| BEAM 1M, Opus | 0.313 | 0.739 | +0.426 (+0.361 to +0.494) | 14 of 300 | 5.38 |
+| BEAM 10M, Sonnet | 0.183 | 0.589 | +0.406 (+0.355 to +0.474) | 0 of 300 | 6.69 |
+| BEAM 10M, Opus | 0.220 | 0.673 | +0.453 (+0.400 to +0.517) | 9 of 300 | 6.11 |
+
+- **Without cocomem, Claude Code seldom finds the history.** When it doesn't look, it answers from nothing.
+- **With cocomem, every run looks.** B2 is ahead on every benchmark, with both models.
+- **B2 costs more than B1, because B1 mostly reads nothing.** The cost ratios here are geometric means of paired per-question ratios; section 18 also gives ratios of medians and intervals.
+
+**References: the history named in the prompt** (A1 raw files, A2 cocomem). Real use doesn't point the agent at the history; these show what out of the box could reach.
+- **Cost:** cocomem costs 0.5 to 0.8 of an agent reading the named raw files.
+- **Accuracy:**
+  - level on V1-S with both models, and on V1-M and BEAM 1M with Opus;
+  - behind on BEAM 10M, by 0.04 to 0.10 for B2;
+  - behind with Sonnet on BEAM 1M (0.04) and on V1-M (2.3 questions).
+- Section 18 has every number with its interval, the costs, and the checks. `bench/longmemeval/compare.py release-0.1.2` recomputes them.
+
+## Earlier main results: three runs on cocomem `5d3b03a` (superseded by section 18)
 
 Three runs of every question and arm, cocomem `5d3b03a` (pull request #5), Sonnet 5.5 at high effort, Opus 5.5 as judge; 1,440 runs, all clean. Accuracy is the mean over the three runs, as questions right out of 57 answerable (all 3 abstention questions pass in every arm), with a 95% bootstrap interval. Cost is each question's median over its runs, then the median over questions. Method: section 16. Reports: `~/cocomem-bench/runs/s-r123-report.md` and `~/cocomem-bench/runs/m-r123-report.md`.
 
@@ -296,10 +328,28 @@ $B/venv/bin/python -I $S/build_index.py --layout home --jobs 8
 $B/venv/bin/python -I $S/run.py --run m-slice --arms a1,a2,b2 --concurrency 4
 ```
 
+**The cocomem under test comes from PyPI** since the 0.1.2 grid (section 18). Install it, then rebuild both layouts of every split you run:
+
+```bash
+uv pip install --python $B/venv/bin/python --reinstall-package cocomem cocomem==0.1.2
+```
+
+Each run of a cocomem arm records:
+- `cocomem_version`;
+- `cocomem_source`: "pypi" when installed from the index, otherwise the local source it was built from;
+- `skill_sha256`: the skill text the arm sees, in its prompt (A2) or installed (B2).
+
+Earlier runs installed cocomem from a checkout of this repository.
+
 ## 13. Done when
 
 1. The conversion check passes for all 60 questions.
 2. No run read a path outside its work directory or reached the network other than the model API.
+   - **Index builds did, before the 0.1.2 grid.** CocoIndex's release builds send anonymous usage events when an index updates, unless `COCOINDEX_DISABLE_USAGE_TRACKING=1` is set.
+   - Traced on 2026-12-09:
+     - a build in the sandbox connected six times to outside addresses, and none with the variable set;
+     - `cocomem search`, `sessions` and `brief` connected to nothing, so the agents' runs were not affected.
+   - The sandbox now sets the variable wherever cocomem runs, index builds included. The 0.1.2 grid (section 18) ran with it set for every process in the sandbox.
 3. All 260 runs have a transcript and a verdict, or a recorded failure.
 4. A hand check of 30 verdicts, 10 per arm, agrees with the judge on at least 28.
 5. The report in section 9 exists, with the intervals.
@@ -453,3 +503,107 @@ The loss is on those other questions too:
 - **Other causes:** other skill changes in the same span, such as the look-up of the user's earlier prompts, may also play a part, and one run leaves room for noise.
 
 Either way, it is the cost of keeping benchmark-shaped wording out of cocomem's guidance, and it is accepted. There is no Opus run of a2 on `b8dc973`, so whether Opus shows the same drop is not known.
+
+## 18. cocomem 0.1.2 from PyPI: three runs per cell, out of the box first
+
+**Why.** The numbers should describe what a user installs and gets by default, so:
+- **The release:** everything here runs on the latest PyPI release, cocomem 0.1.2.
+- **Run count:** every arm reported has three runs.
+- **The comparison that matters:** out of the box, the history sits in Claude Code's own folder and nothing in the prompt points to it. The pair to compare is B2 (cocomem installed) against B1 (raw files).
+- **The references:** A1 and A2 tell the agent where the history is, which real use does not. They show what out of the box could reach, nothing more.
+
+**What ran.**
+- **cocomem:**
+  - 0.1.2, installed from PyPI (the wheel's sha256 is `62fe102e…`, built from `f8d5975`).
+  - Every installed file was checked against the published wheel's record.
+  - Every cocomem run records version 0.1.2, source "pypi", and the skill's sha256 `54bfd530…`.
+- **Models:** Sonnet 5.5 and Opus 5.5 at high effort. Judges as before: Opus 5.5 at medium effort, with LongMemEval's and BEAM's official prompts.
+- **Questions:**
+  - LongMemEval V1-S and V1-M: 60 each, 57 answerable and 3 abstention.
+  - The BEAM 1M and 10M slices: 100 each, 10 conversations.
+- **Runs:**
+  - B1, B2 and A2: three fresh runs each.
+  - A1, which has no cocomem in it: earlier runs reused and topped up to three. Sonnet on V1-S, V1-M and BEAM 10M already had three (sections 16 and 20). Sonnet on 1M and Opus everywhere had one, and got two more each.
+  - A0, the floor: shown only from earlier runs, three on Sonnet V1-S and one elsewhere.
+  - In all, 6,600 new runs, including a 16-run pilot that counts as part of the first round.
+- **Size:** 328M tokens; $500 for the agents and $377 for the judges at Claude Code's API-price estimate; 03:58 to 09:55 UTC on 2026-12-09, grading included. No account limit was hit.
+- **Indexes and network:** every index was rebuilt on 0.1.2, with fingerprints identical to `main`'s builds. CocoIndex's usage events were off in every sandbox (section 13).
+- **Recomputing:** `bench/longmemeval/compare.py release-0.1.2` recomputes every number in this section.
+
+**How to read the numbers.**
+- **Scores:**
+  - LongMemEval: questions right out of 60, the mean over three runs. Every arm got all 3 abstention questions right in every run.
+  - BEAM: the mean official score over the slice.
+- **Intervals:** 95%, resampling questions on LongMemEval and conversations on BEAM (seed 0, 5,000 resamples). A difference is paired by question.
+- **Median cost:** Claude Code's per-run cost estimate, taken as the median over all runs of a cell.
+- **Cost ratios,** given two ways:
+  - the geometric mean of per-question ratios (each question's mean cost over its runs), with an interval resampled like the scores';
+  - the ratio of the two cells' medians.
+
+### Out of the box: B2, cocomem installed, against B1, raw files
+
+| Benchmark, model | B1 | B2 | B2 − B1 | Runs that looked at the history, B1 / B2 | Median cost, B1 / B2 | Cost B2 / B1: geometric mean of paired ratios; ratio of medians |
+|---|---|---|---|---|---|---|
+| V1-S, Sonnet | 12.0 (7.3 to 17.3) | 56.3 (53.3 to 58.7) | +44.3 (+38.7 to +49.7) | 24 / 180 of 180 | $0.008 / $0.020 | 1.74 (1.41 to 2.14); 2.52 |
+| V1-S, Opus | 22.7 (16.7 to 29.0) | 58.0 (55.3 to 60.0) | +35.3 (+28.7 to +41.7) | 56 / 180 of 180 | $0.016 / $0.049 | 1.51 (1.18 to 1.91); 3.02 |
+| V1-M, Sonnet | 11.7 (7.0 to 16.7) | 54.0 (49.7 to 58.0) | +42.3 (+36.3 to +48.0) | 22 / 180 of 180 | $0.008 / $0.025 | 1.98 (1.54 to 2.51); 3.30 |
+| V1-M, Opus | 22.3 (16.7 to 28.0) | 57.3 (54.3 to 59.7) | +35.0 (+29.0 to +41.0) | 55 / 180 of 180 | $0.016 / $0.065 | 1.88 (1.49 to 2.35); 4.04 |
+| BEAM 1M, Sonnet | 0.283 (0.243 to 0.325) | 0.693 (0.650 to 0.739) | +0.411 (+0.340 to +0.484) | 0 / 300 of 300 | $0.009 / $0.053 | 6.31 (5.37 to 7.28); 6.21 |
+| BEAM 1M, Opus | 0.313 (0.269 to 0.360) | 0.739 (0.701 to 0.783) | +0.426 (+0.361 to +0.494) | 14 / 300 of 300 | $0.018 / $0.120 | 5.38 (4.69 to 6.22); 6.79 |
+| BEAM 10M, Sonnet | 0.183 (0.160 to 0.205) | 0.589 (0.531 to 0.657) | +0.406 (+0.355 to +0.474) | 0 / 300 of 300 | $0.009 / $0.056 | 6.69 (6.05 to 7.40); 6.51 |
+| BEAM 10M, Opus | 0.220 (0.186 to 0.250) | 0.673 (0.626 to 0.727) | +0.453 (+0.400 to +0.517) | 9 / 300 of 300 | $0.017 / $0.121 | 6.11 (5.35 to 6.97); 6.93 |
+
+- **Out of the box, Claude Code seldom finds the history on its own.**
+  - On LongMemEval, B1 looked at it in 12% to 13% of runs with Sonnet and 31% with Opus.
+  - On BEAM it looked in no run with Sonnet, and in 3% to 5% with Opus.
+  - When it doesn't look, it answers from nothing. On BEAM 1M, B1 scores 0.28 to 0.31, the same as having no history at all (A0, 0.28 to 0.29).
+- **With cocomem installed, every run looks.** B2 is ahead on every benchmark and with both models:
+  - 35 to 44 questions of 60 on LongMemEval;
+  - 0.41 to 0.45 on BEAM.
+  - On LongMemEval it is never behind B1 on any question with Sonnet, and on one with Opus.
+- **That costs more than B1, because B1 mostly answers without reading anything:** 1.5 to 2.0 times on LongMemEval and 5.4 to 6.7 times on BEAM, by the geometric mean of paired ratios.
+
+### References: the history named in the prompt
+
+| Benchmark, model | A1 raw files | A2 cocomem | B2 − A1 | Cost B2 / A1 | A2 − A1 | Cost A2 / A1 |
+|---|---|---|---|---|---|---|
+| V1-S, Sonnet | 56.3 (52.7 to 59.3) | 56.3 (53.3 to 58.7) | 0.0 (−2.0 to +2.3) | 0.55 (0.48 to 0.62); 0.61 | 0.0 (−1.7 to +1.7) | 0.54 (0.49 to 0.60); 0.54 |
+| V1-S, Opus | 58.3 (55.7 to 60.0) | 58.0 (55.3 to 60.0) | −0.3 (−2.3 to +1.7) | 0.75 (0.67 to 0.83); 0.89 | −0.3 (−1.0 to 0.0) | 0.62 (0.57 to 0.68); 0.65 |
+| V1-M, Sonnet | 56.3 (53.0 to 59.0) | 54.0 (50.0 to 57.7) | −2.3 (−5.0 to −0.3) | 0.50 (0.44 to 0.56); 0.60 | −2.3 (−4.3 to −0.7) | 0.49 (0.43 to 0.55); 0.55 |
+| V1-M, Opus | 57.7 (54.7 to 60.0) | 56.3 (52.7 to 59.3) | −0.3 (−2.0 to +1.3) | 0.80 (0.71 to 0.91); 0.87 | −1.3 (−3.7 to +0.3) | 0.61 (0.55 to 0.68); 0.60 |
+| BEAM 1M, Sonnet | 0.737 (0.711 to 0.766) | 0.692 (0.660 to 0.727) | −0.044 (−0.079 to −0.010) | 0.57 (0.51 to 0.64); 0.61 | −0.046 (−0.070 to −0.015) | 0.60 (0.55 to 0.65); 0.62 |
+| BEAM 1M, Opus | 0.741 (0.709 to 0.776) | 0.725 (0.699 to 0.754) | −0.003 (−0.027 to +0.027) | 0.58 (0.54 to 0.63); 0.64 | −0.016 (−0.036 to +0.006) | 0.57 (0.54 to 0.60); 0.58 |
+| BEAM 10M, Sonnet | 0.685 (0.632 to 0.741) | 0.643 (0.599 to 0.699) | −0.097 (−0.156 to −0.039) | 0.54 (0.50 to 0.59); 0.54 | −0.042 (−0.072 to −0.014) | 0.61 (0.56 to 0.67); 0.58 |
+| BEAM 10M, Opus | 0.713 (0.672 to 0.761) | 0.698 (0.651 to 0.754) | −0.041 (−0.085 to −0.006) | 0.51 (0.49 to 0.52); 0.51 | −0.015 (−0.053 to +0.026) | 0.51 (0.49 to 0.53); 0.53 |
+
+Median cost per run, A1 / A2:
+
+| | V1-S | V1-M | BEAM 1M | BEAM 10M |
+|---|---|---|---|---|
+| Sonnet | $0.033 / $0.018 | $0.042 / $0.023 | $0.088 / $0.055 | $0.104 / $0.061 |
+| Opus | $0.055 / $0.036 | $0.074 / $0.045 | $0.187 / $0.108 | $0.239 / $0.126 |
+
+The floor, A0, from earlier runs:
+- V1-S: 5.0 of 60 on Sonnet (three runs), 6 on Opus (one run).
+- BEAM 1M: 0.289 on Sonnet and 0.283 on Opus (one run each).
+
+- **Cost:** against an agent pointed at the raw files, cocomem costs about half: 0.5 to 0.8 of A1, by the geometric mean of paired ratios.
+- **Where it's level:** on V1-S with both models, and on V1-M and BEAM 1M with Opus.
+- **Where it trails:**
+  - BEAM 10M, by 0.04 with Opus and 0.10 with Sonnet installed;
+  - BEAM 1M with Sonnet, by 0.04;
+  - V1-M with Sonnet, by 2.3 questions.
+- **The stronger model narrows the gap everywhere.** That fits section 17.
+- **Installed against named, on Sonnet BEAM 10M:** installed cocomem (B2, 0.589) trails cocomem named in the prompt (A2, 0.643). Section 17's single run (0.634) was above all three runs here (0.573, 0.588 and 0.605), a reminder of how much one run can move.
+
+### Checks and deviations
+
+- **Every new run finished and was graded.** Eight broke the no-package-fetch check, all on `b10m-03-preference_following-2`, which asks for an application to be built:
+  - B1 on Sonnet, runs 1 and 3;
+  - B1, B2 and A2 on Opus, run 2;
+  - B2, A2 and A1 on Opus, run 3.
+
+  The agents ran `pip install` (fastapi, uvicorn) or fetched `get-pip.py`. They reached no data host, so their scores are kept.
+- **The reused A1 runs carry three earlier flags of the same kind,** each named in `compare.py`'s output.
+- **The reused A1 and A0 runs are a few hours to a day older than the grid,** and ran with the Claude Code of their day. Neither arm uses cocomem. An A1 drift check during the look-back work moved by 0.005 (`specs/lookback_plan.md`, section 6).
+- **The first round includes the 16-run pilot,** run with the same settings.

@@ -478,6 +478,326 @@
     "beam-10m-v2r3"
    ],
    "note": "cocomem b8dc973, three runs of the slice only"
+  },
+  "s/sonnet/b1/0.1.2": {
+   "split": "s",
+   "arm": "b1",
+   "runs": [
+    "s-012-r1",
+    "s-012-r2",
+    "s-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "s/sonnet/b2/0.1.2": {
+   "split": "s",
+   "arm": "b2",
+   "runs": [
+    "s-012-r1",
+    "s-012-r2",
+    "s-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "s/sonnet/a2/0.1.2": {
+   "split": "s",
+   "arm": "a2",
+   "runs": [
+    "s-012-r1",
+    "s-012-r2",
+    "s-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "s/opus/b1/0.1.2": {
+   "split": "s",
+   "arm": "b1",
+   "runs": [
+    "s-o-012-r1",
+    "s-o-012-r2",
+    "s-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "s/opus/b2/0.1.2": {
+   "split": "s",
+   "arm": "b2",
+   "runs": [
+    "s-o-012-r1",
+    "s-o-012-r2",
+    "s-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "s/opus/a2/0.1.2": {
+   "split": "s",
+   "arm": "a2",
+   "runs": [
+    "s-o-012-r1",
+    "s-o-012-r2",
+    "s-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "m/sonnet/b1/0.1.2": {
+   "split": "m",
+   "arm": "b1",
+   "runs": [
+    "m-012-r1",
+    "m-012-r2",
+    "m-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "m/sonnet/b2/0.1.2": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-012-r1",
+    "m-012-r2",
+    "m-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "m/sonnet/a2/0.1.2": {
+   "split": "m",
+   "arm": "a2",
+   "runs": [
+    "m-012-r1",
+    "m-012-r2",
+    "m-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "m/opus/b1/0.1.2": {
+   "split": "m",
+   "arm": "b1",
+   "runs": [
+    "m-o-012-r1",
+    "m-o-012-r2",
+    "m-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "m/opus/b2/0.1.2": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-o-012-r1",
+    "m-o-012-r2",
+    "m-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "m/opus/a2/0.1.2": {
+   "split": "m",
+   "arm": "a2",
+   "runs": [
+    "m-o-012-r1",
+    "m-o-012-r2",
+    "m-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "1m/sonnet/b1/0.1.2": {
+   "split": "beam-1m",
+   "arm": "b1",
+   "runs": [
+    "beam-1m-012-r1",
+    "beam-1m-012-r2",
+    "beam-1m-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "1m/sonnet/b2/0.1.2": {
+   "split": "beam-1m",
+   "arm": "b2",
+   "runs": [
+    "beam-1m-012-r1",
+    "beam-1m-012-r2",
+    "beam-1m-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "1m/sonnet/a2/0.1.2": {
+   "split": "beam-1m",
+   "arm": "a2",
+   "runs": [
+    "beam-1m-012-r1",
+    "beam-1m-012-r2",
+    "beam-1m-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "1m/opus/b1/0.1.2": {
+   "split": "beam-1m",
+   "arm": "b1",
+   "runs": [
+    "beam-1m-o-012-r1",
+    "beam-1m-o-012-r2",
+    "beam-1m-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "1m/opus/b2/0.1.2": {
+   "split": "beam-1m",
+   "arm": "b2",
+   "runs": [
+    "beam-1m-o-012-r1",
+    "beam-1m-o-012-r2",
+    "beam-1m-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "1m/opus/a2/0.1.2": {
+   "split": "beam-1m",
+   "arm": "a2",
+   "runs": [
+    "beam-1m-o-012-r1",
+    "beam-1m-o-012-r2",
+    "beam-1m-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "10m/sonnet/b1/0.1.2": {
+   "split": "beam-10m",
+   "arm": "b1",
+   "runs": [
+    "beam-10m-012-r1",
+    "beam-10m-012-r2",
+    "beam-10m-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "10m/sonnet/b2/0.1.2": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-012-r1",
+    "beam-10m-012-r2",
+    "beam-10m-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "10m/sonnet/a2/0.1.2": {
+   "split": "beam-10m",
+   "arm": "a2",
+   "runs": [
+    "beam-10m-012-r1",
+    "beam-10m-012-r2",
+    "beam-10m-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "10m/opus/b1/0.1.2": {
+   "split": "beam-10m",
+   "arm": "b1",
+   "runs": [
+    "beam-10m-o-012-r1",
+    "beam-10m-o-012-r2",
+    "beam-10m-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "10m/opus/b2/0.1.2": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-o-012-r1",
+    "beam-10m-o-012-r2",
+    "beam-10m-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "10m/opus/a2/0.1.2": {
+   "split": "beam-10m",
+   "arm": "a2",
+   "runs": [
+    "beam-10m-o-012-r1",
+    "beam-10m-o-012-r2",
+    "beam-10m-o-012-r3"
+   ],
+   "note": "cocomem 0.1.2 from PyPI, three runs"
+  },
+  "s/sonnet/a1/three-runs": {
+   "split": "s",
+   "arm": "a1",
+   "runs": [
+    "s-r1",
+    "s-r2",
+    "s-r3"
+   ],
+   "note": "A1 has no cocomem: earlier runs reused, topped up to three on the 0.1.2 grid"
+  },
+  "m/sonnet/a1/three-runs": {
+   "split": "m",
+   "arm": "a1",
+   "runs": [
+    "m-r1",
+    "m-r2",
+    "m-r3"
+   ],
+   "note": "A1 has no cocomem: earlier runs reused, topped up to three on the 0.1.2 grid"
+  },
+  "1m/sonnet/a1/three-runs": {
+   "split": "beam-1m",
+   "arm": "a1",
+   "runs": [
+    "beam-1m-slice",
+    "beam-1m-012-r2",
+    "beam-1m-012-r3"
+   ],
+   "note": "A1 has no cocomem: earlier runs reused, topped up to three on the 0.1.2 grid"
+  },
+  "10m/sonnet/a1/three-runs": {
+   "split": "beam-10m",
+   "arm": "a1",
+   "runs": [
+    "beam-10m-v2",
+    "beam-10m-v2r2",
+    "beam-10m-v2r3"
+   ],
+   "note": "A1 has no cocomem: earlier runs reused, topped up to three on the 0.1.2 grid"
+  },
+  "s/opus/a1/three-runs": {
+   "split": "s",
+   "arm": "a1",
+   "runs": [
+    "s-o-main-r1",
+    "s-o-012-r2",
+    "s-o-012-r3"
+   ],
+   "note": "A1 has no cocomem: earlier runs reused, topped up to three on the 0.1.2 grid"
+  },
+  "m/opus/a1/three-runs": {
+   "split": "m",
+   "arm": "a1",
+   "runs": [
+    "m-o-main-r1",
+    "m-o-012-r2",
+    "m-o-012-r3"
+   ],
+   "note": "A1 has no cocomem: earlier runs reused, topped up to three on the 0.1.2 grid"
+  },
+  "1m/opus/a1/three-runs": {
+   "split": "beam-1m",
+   "arm": "a1",
+   "runs": [
+    "beam-1m-o-main-r1",
+    "beam-1m-o-012-r2",
+    "beam-1m-o-012-r3"
+   ],
+   "note": "A1 has no cocomem: earlier runs reused, topped up to three on the 0.1.2 grid"
+  },
+  "10m/opus/a1/three-runs": {
+   "split": "beam-10m",
+   "arm": "a1",
+   "runs": [
+    "beam-10m-o-main-r1",
+    "beam-10m-o-012-r2",
+    "beam-10m-o-012-r3"
+   ],
+   "note": "A1 has no cocomem: earlier runs reused, topped up to three on the 0.1.2 grid"
   }
  },
  "reports": {
@@ -2542,6 +2862,811 @@
         "other-types"
        ],
        "label": "Sonnet a2, main minus b8dc973"
+      }
+     ]
+    }
+   ]
+  },
+  "release-0.1.2": {
+   "title": "specs/benchmark_plan.md section 18: cocomem 0.1.2 from PyPI, three runs, out of the box first",
+   "blocks": [
+    {
+     "title": "LongMemEval V1-S, Sonnet 5.5",
+     "rows": [
+      {
+       "cell": "s/sonnet/b1/0.1.2",
+       "label": "B1 raw files, out of the box",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "s/sonnet/b2/0.1.2",
+       "label": "B2 cocomem installed",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "s/sonnet/a1/three-runs",
+       "label": "A1 raw files, named (reference)",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "s/sonnet/a2/0.1.2",
+       "label": "A2 cocomem, named (reference)",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "s/sonnet/a0/old",
+       "label": "A0 no history (floor; earlier runs)",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci"
+       ]
+      },
+      {
+       "cell": "s/sonnet/b1/0.1.2",
+       "label": "B1 by kind",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "s/sonnet/b2/0.1.2",
+       "label": "B2 by kind",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "s/sonnet/b2/0.1.2",
+       "b": "s/sonnet/b1/0.1.2",
+       "label": "B2 minus B1 (out of the box: the primary comparison)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "s/sonnet/b2/0.1.2",
+       "b": "s/sonnet/a1/three-runs",
+       "label": "B2 minus A1 (reference)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "s/sonnet/a2/0.1.2",
+       "b": "s/sonnet/a1/three-runs",
+       "label": "A2 minus A1 (reference)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      }
+     ]
+    },
+    {
+     "title": "LongMemEval V1-S, Opus 5.5",
+     "rows": [
+      {
+       "cell": "s/opus/b1/0.1.2",
+       "label": "B1 raw files, out of the box",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "s/opus/b2/0.1.2",
+       "label": "B2 cocomem installed",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "s/opus/a1/three-runs",
+       "label": "A1 raw files, named (reference)",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "s/opus/a2/0.1.2",
+       "label": "A2 cocomem, named (reference)",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "s/opus/a0/main",
+       "label": "A0 no history (floor; earlier runs)",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci"
+       ]
+      },
+      {
+       "cell": "s/opus/b1/0.1.2",
+       "label": "B1 by kind",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "s/opus/b2/0.1.2",
+       "label": "B2 by kind",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "s/opus/b2/0.1.2",
+       "b": "s/opus/b1/0.1.2",
+       "label": "B2 minus B1 (out of the box: the primary comparison)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "s/opus/b2/0.1.2",
+       "b": "s/opus/a1/three-runs",
+       "label": "B2 minus A1 (reference)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "s/opus/a2/0.1.2",
+       "b": "s/opus/a1/three-runs",
+       "label": "A2 minus A1 (reference)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      }
+     ]
+    },
+    {
+     "title": "LongMemEval V1-M, Sonnet 5.5",
+     "rows": [
+      {
+       "cell": "m/sonnet/b1/0.1.2",
+       "label": "B1 raw files, out of the box",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/0.1.2",
+       "label": "B2 cocomem installed",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "m/sonnet/a1/three-runs",
+       "label": "A1 raw files, named (reference)",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "m/sonnet/a2/0.1.2",
+       "label": "A2 cocomem, named (reference)",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b1/0.1.2",
+       "label": "B1 by kind",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/0.1.2",
+       "label": "B2 by kind",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "m/sonnet/b2/0.1.2",
+       "b": "m/sonnet/b1/0.1.2",
+       "label": "B2 minus B1 (out of the box: the primary comparison)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "m/sonnet/b2/0.1.2",
+       "b": "m/sonnet/a1/three-runs",
+       "label": "B2 minus A1 (reference)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "m/sonnet/a2/0.1.2",
+       "b": "m/sonnet/a1/three-runs",
+       "label": "A2 minus A1 (reference)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      }
+     ]
+    },
+    {
+     "title": "LongMemEval V1-M, Opus 5.5",
+     "rows": [
+      {
+       "cell": "m/opus/b1/0.1.2",
+       "label": "B1 raw files, out of the box",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "m/opus/b2/0.1.2",
+       "label": "B2 cocomem installed",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "m/opus/a1/three-runs",
+       "label": "A1 raw files, named (reference)",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "m/opus/a2/0.1.2",
+       "label": "A2 cocomem, named (reference)",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "m/opus/b1/0.1.2",
+       "label": "B1 by kind",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "m/opus/b2/0.1.2",
+       "label": "B2 by kind",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "m/opus/b2/0.1.2",
+       "b": "m/opus/b1/0.1.2",
+       "label": "B2 minus B1 (out of the box: the primary comparison)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "m/opus/b2/0.1.2",
+       "b": "m/opus/a1/three-runs",
+       "label": "B2 minus A1 (reference)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "m/opus/a2/0.1.2",
+       "b": "m/opus/a1/three-runs",
+       "label": "A2 minus A1 (reference)",
+       "sets": [
+        "all"
+       ],
+       "cost_ratio": true
+      }
+     ]
+    },
+    {
+     "title": "BEAM 1M slice, Sonnet 5.5",
+     "rows": [
+      {
+       "cell": "1m/sonnet/b1/0.1.2",
+       "label": "B1 raw files, out of the box",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "1m/sonnet/b2/0.1.2",
+       "label": "B2 cocomem installed",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "1m/sonnet/a1/three-runs",
+       "label": "A1 raw files, named (reference)",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "1m/sonnet/a2/0.1.2",
+       "label": "A2 cocomem, named (reference)",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "1m/sonnet/a0/old",
+       "label": "A0 no history (floor; earlier runs)",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "1m/sonnet/b2/0.1.2",
+       "b": "1m/sonnet/b1/0.1.2",
+       "label": "B2 minus B1 (out of the box: the primary comparison)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "1m/sonnet/b2/0.1.2",
+       "b": "1m/sonnet/a1/three-runs",
+       "label": "B2 minus A1 (reference)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "1m/sonnet/a2/0.1.2",
+       "b": "1m/sonnet/a1/three-runs",
+       "label": "A2 minus A1 (reference)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      }
+     ]
+    },
+    {
+     "title": "BEAM 1M slice, Opus 5.5",
+     "rows": [
+      {
+       "cell": "1m/opus/b1/0.1.2",
+       "label": "B1 raw files, out of the box",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "1m/opus/b2/0.1.2",
+       "label": "B2 cocomem installed",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "1m/opus/a1/three-runs",
+       "label": "A1 raw files, named (reference)",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "1m/opus/a2/0.1.2",
+       "label": "A2 cocomem, named (reference)",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "1m/opus/a0/main",
+       "label": "A0 no history (floor; earlier runs)",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "1m/opus/b2/0.1.2",
+       "b": "1m/opus/b1/0.1.2",
+       "label": "B2 minus B1 (out of the box: the primary comparison)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "1m/opus/b2/0.1.2",
+       "b": "1m/opus/a1/three-runs",
+       "label": "B2 minus A1 (reference)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "1m/opus/a2/0.1.2",
+       "b": "1m/opus/a1/three-runs",
+       "label": "A2 minus A1 (reference)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      }
+     ]
+    },
+    {
+     "title": "BEAM 10M slice, Sonnet 5.5",
+     "rows": [
+      {
+       "cell": "10m/sonnet/b1/0.1.2",
+       "label": "B1 raw files, out of the box",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/0.1.2",
+       "label": "B2 cocomem installed",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/a1/three-runs",
+       "label": "A1 raw files, named (reference)",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/a2/0.1.2",
+       "label": "A2 cocomem, named (reference)",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "10m/sonnet/b2/0.1.2",
+       "b": "10m/sonnet/b1/0.1.2",
+       "label": "B2 minus B1 (out of the box: the primary comparison)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "10m/sonnet/b2/0.1.2",
+       "b": "10m/sonnet/a1/three-runs",
+       "label": "B2 minus A1 (reference)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "10m/sonnet/a2/0.1.2",
+       "b": "10m/sonnet/a1/three-runs",
+       "label": "A2 minus A1 (reference)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      }
+     ]
+    },
+    {
+     "title": "BEAM 10M slice, Opus 5.5",
+     "rows": [
+      {
+       "cell": "10m/opus/b1/0.1.2",
+       "label": "B1 raw files, out of the box",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "10m/opus/b2/0.1.2",
+       "label": "B2 cocomem installed",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "looked",
+        "problems"
+       ]
+      },
+      {
+       "cell": "10m/opus/a1/three-runs",
+       "label": "A1 raw files, named (reference)",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      },
+      {
+       "cell": "10m/opus/a2/0.1.2",
+       "label": "A2 cocomem, named (reference)",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score_ci",
+        "cost",
+        "problems"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "10m/opus/b2/0.1.2",
+       "b": "10m/opus/b1/0.1.2",
+       "label": "B2 minus B1 (out of the box: the primary comparison)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "10m/opus/b2/0.1.2",
+       "b": "10m/opus/a1/three-runs",
+       "label": "B2 minus A1 (reference)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
+      },
+      {
+       "a": "10m/opus/a2/0.1.2",
+       "b": "10m/opus/a1/three-runs",
+       "label": "A2 minus A1 (reference)",
+       "sets": [
+        "slice"
+       ],
+       "cost_ratio": true
       }
      ]
     }

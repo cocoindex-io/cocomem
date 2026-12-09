@@ -175,6 +175,19 @@ def _prompt(name: str) -> str:
     return (PROMPTS_DIR / name).read_text(encoding="utf-8").strip()
 
 
+NO_COCOMEM_INSTALL: dict[str, str | None] = {"cocomem_version": None, "cocomem_source": None}
+
+
+def cocomem_install() -> dict[str, str | None]:
+    """The installed cocomem's version, and where it came from: "pypi" or the local source."""
+    from importlib import metadata
+
+    dist = metadata.distribution("cocomem")
+    direct = dist.read_text("direct_url.json")
+    source = "pypi" if direct is None else str(json.loads(direct).get("url"))
+    return {"cocomem_version": dist.version, "cocomem_source": source}
+
+
 def skill_body() -> str:
     text = skill_file().read_text(encoding="utf-8")
     if text.startswith("---"):
@@ -482,9 +495,9 @@ def run_one(
         "model": args.model,
         "effort": args.effort,
         "cocomem_commit": (VENV / "COCOMEM_COMMIT").read_text().strip() if spec.cocomem else None,
-        "skill_sha256": hashlib.sha256(skill_body().encode()).hexdigest()
-        if SKILL in spec.prompt_parts
-        else None,
+        **(cocomem_install() if spec.cocomem else NO_COCOMEM_INSTALL),
+        # The skill text the arm sees: in its prompt (A2) or installed with cocomem (B2).
+        "skill_sha256": hashlib.sha256(skill_body().encode()).hexdigest() if spec.cocomem else None,
         "wall_s": round(wall, 1),
         "duration_ms": result.get("duration_ms"),
         "num_turns": result.get("num_turns"),

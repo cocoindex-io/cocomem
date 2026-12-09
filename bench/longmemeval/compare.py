@@ -15,6 +15,9 @@ the cells and pairs it reports. The run folders live under $COCOMEM_BENCH_DIR/ru
   may pool cells of different BEAM sizes with "+". The 95% interval resamples conversations
   on BEAM and questions on LongMemEval: seed 0, 5,000 resamples, as beam_report.py does.
   On LongMemEval the pair also gets an exact sign test over the questions that differ.
+- A pair with "cost_ratio" also gets the cost of side a over side b, two ways: the geometric
+  mean of each question's ratio (its mean cost over runs), with an interval resampled as
+  above, and the ratio of the two sides' median cost per run.
 
 This reads only results, grades and transcripts; it runs nothing.
 """
@@ -58,6 +61,7 @@ class Run:
     cost: float
     input_tokens: int
     dir: Path
+    problems: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -120,6 +124,7 @@ def load_cell(name: str, spec: dict[str, Any]) -> Cell:
                 input_tokens=int(usage.get("input_tokens") or 0)
                 + int(usage.get("cache_read_input_tokens") or 0),
                 dir=path.parent,
+                problems=[str(x) for x in r.get("problems") or []],
             )
             qid = str(r["question_id"])
             q = questions.setdefault(
@@ -222,7 +227,9 @@ def sign_p(worse: int, better: int) -> float:
     return float(min(1.0, 2 * sum(math.comb(n, i) for i in range(k + 1)) / 2**n))
 
 
-def pair_line(cells: Cells, a_expr: str, b_expr: str, set_name: str, label: str) -> str:
+def pair_line(
+    cells: Cells, a_expr: str, b_expr: str, set_name: str, label: str, cost_ratio: bool = False
+) -> str:
     a_side, b_side = cells.side(a_expr), cells.side(b_expr)
     a: dict[str, Question] = {}
     b: dict[str, Question] = {}
@@ -249,7 +256,38 @@ def pair_line(cells: Cells, a_expr: str, b_expr: str, set_name: str, label: str)
         worse = sum(diff[q] < 0 for q in keys)
         better = sum(diff[q] > 0 for q in keys)
         text += f"; worse on {worse}, better on {better}, sign test p = {sign_p(worse, better):.3f}"
+    if cost_ratio:
+        text += "; " + cost_ratio_text(a, b, keys, cluster)
     return text
+
+
+def cost_ratio_text(
+    a: dict[str, Question], b: dict[str, Question], keys: list[str], cluster: dict[str, str]
+) -> str:
+    """Cost of a over b: geometric mean of per-question ratios, and ratio of medians."""
+
+    def q_cost(q: Question) -> float:
+        return statistics.fmean(r.cost for r in q.runs)
+
+    logs = {
+        k: math.log(q_cost(a[k]) / q_cost(b[k]))
+        for k in keys
+        if q_cost(a[k]) > 0 and q_cost(b[k]) > 0
+    }
+    ks = sorted(logs)
+    if not ks:
+        return "cost ratio -"
+
+    def geo(sample: list[str]) -> float:
+        return math.exp(statistics.fmean(logs[k] for k in sample))
+
+    lo, hi = interval(ks, cluster, geo)
+    med_a = statistics.median(r.cost for k in keys for r in a[k].runs)
+    med_b = statistics.median(r.cost for k in keys for r in b[k].runs)
+    return (
+        f"cost ratio {geo(ks):.2f} (geometric mean of paired ratios, 95% {lo:.2f} to {hi:.2f}), "
+        f"{med_a / med_b:.2f} (ratio of medians, ${med_a:.3f} / ${med_b:.3f})"
+    )
 
 
 def stream_events(run_dir: Path) -> list[dict[str, Any]]:
@@ -345,6 +383,18 @@ def metric_text(cell: Cell, metric: str, qids: list[str]) -> str:
         return f"{metric} -"
     if metric == "score":
         return score_text(cell, qids)
+    if metric == "score_ci":
+        value = {q: cell.questions[q].score for q in qids}
+        cluster = {q: cell.questions[q].history if cell.beam else q for q in qids}
+
+        def stat(sample: list[str]) -> float:
+            total = sum(value[q] for q in sample)
+            return total / len(sample) if cell.beam else total
+
+        lo, hi = interval(qids, cluster, stat)
+        if cell.beam:
+            return f"{stat(qids):.3f} (95% {lo:.3f} to {hi:.3f})"
+        return f"{stat(qids):.1f}/{len(qids)} (95% {lo:.1f} to {hi:.1f})"
     if metric == "cost":
         return f"median cost ${statistics.median(r.cost for r in runs):.3f}"
     if metric == "input_tokens":
@@ -356,6 +406,17 @@ def metric_text(cell: Cell, metric: str, qids: list[str]) -> str:
         with_ev = [(r, ev[q]) for q in qids if ev[q] for r in cell.questions[q].runs]
         seen = sum(run_saw({"dir": r.dir}, texts) for r, texts in with_ev)
         return f"saw the evidence in {seen} of {len(with_ev)} runs"
+    if metric == "problems":
+        broke = [r for r in runs if r.problems]
+        detail = "; ".join(
+            f"{r.dir.parent.parent.name}/{r.dir.name}: {r.problems[0][:80]}" for r in broke
+        )
+        return f"broke a check in {len(broke)} of {len(runs)} runs" + (
+            f" ({detail})" if detail else ""
+        )
+    if metric == "looked":
+        n = sum(looked(r.dir) for r in runs)
+        return f"looked at the history in {n} of {len(runs)} runs"
     if metric == "never_looked":
         return f"never looked in {sum(not looked(r.dir) for r in runs)} of {len(runs)} runs"
     if metric == "listing_share":
@@ -402,7 +463,11 @@ def print_report(cells: Cells, name: str, report: dict[str, Any]) -> None:
         for pair in block.get("pairs", []):
             label = pair.get("label", f"{pair['a']} minus {pair['b']}")
             for set_name in pair.get("sets", ["all"]):
-                print(pair_line(cells, pair["a"], pair["b"], set_name, label))
+                print(
+                    pair_line(
+                        cells, pair["a"], pair["b"], set_name, label, pair.get("cost_ratio", False)
+                    )
+                )
 
 
 def main() -> None:
@@ -412,8 +477,10 @@ def main() -> None:
         epilog=(
             "Question sets: all, slice, lookback, target (instruction and preference types), "
             "others (slice questions of the other types), every-match, other-types, "
-            "answerable, abstention, type:<question type>. Metrics: score, cost, input_tokens, "
-            "evidence, never_looked, listing_share, fetch_rest, by_run, by_type."
+            "answerable, abstention, type:<question type>. Metrics: score, score_ci, cost, "
+            "input_tokens, evidence, looked, never_looked, problems, listing_share, fetch_rest, "
+            "by_run, by_type. "
+            'A pair with "cost_ratio": true also prints the paired cost ratios.'
         ),
     )
     parser.add_argument("reports", nargs="*", help="report names; all of them with --all")

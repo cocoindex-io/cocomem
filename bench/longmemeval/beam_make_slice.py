@@ -55,7 +55,7 @@ def draw(split: str, histories: list[str], rng: random.Random) -> dict[str, obje
 
 
 def lookback(split: str, s: dict[str, object]) -> list[str]:
-    """The instruction and preference questions of the drawn conversations that the slice left out."""
+    """The drawn conversations' instruction and preference questions that the slice left out."""
     drawn = {str(q) for q in s["questions"]}  # type: ignore[attr-defined]
     by_history = items(split)
     return sorted(
