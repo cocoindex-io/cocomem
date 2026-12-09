@@ -117,9 +117,6 @@ class Sandbox:
             "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "DISABLE_AUTOUPDATER": "1",
-            # CocoIndex's release builds send anonymous usage events when an index updates
-            # (index builds); nothing in a run should reach the network but the model API.
-            "COCOINDEX_DISABLE_USAGE_TRACKING": "1",
         }
         if self.cocomem_dir is not None:
             # The venv's scripts name its Python by absolute path, and that Python is a

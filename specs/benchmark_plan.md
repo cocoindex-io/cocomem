@@ -349,7 +349,7 @@ Earlier runs installed cocomem from a checkout of this repository.
    - Traced on 2026-12-09:
      - a build in the sandbox connected six times to outside addresses, and none with the variable set;
      - `cocomem search`, `sessions` and `brief` connected to nothing, so the agents' runs were not affected.
-   - The sandbox now sets the variable for every process, builds included.
+   - The sandbox now sets the variable wherever cocomem runs, index builds included. The 0.1.2 grid (section 18) ran with it set for every process in the sandbox.
 3. All 260 runs have a transcript and a verdict, or a recorded failure.
 4. A hand check of 30 verdicts, 10 per arm, agrees with the judge on at least 28.
 5. The report in section 9 exists, with the intervals.
