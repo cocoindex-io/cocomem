@@ -17,13 +17,7 @@ With cocomem installed, the agent searches that history when it needs to:
 
 ## Benchmarks
 
-We ran Claude Code on two long-term memory benchmarks, LongMemEval and BEAM:
-- Each history was written as Claude Code session files in Claude Code's own folder.
-- The prompt said an earlier conversation existed, but not where to find it.
-- `CLAUDE.md` files and auto memory were off, so the session logs were the only history.
-- Each question ran three times, on cocomem 0.1.2. Version 0.1.3 only changes how CocoIndex's usage events are tagged and turned off.
-
-LongMemEval has 60 questions, scored as the number answered correctly. BEAM has 100 questions at each size, scored from 0 to 1.
+We ran Claude Code on two long-term memory benchmarks, LongMemEval and BEAM. Each history was written as Claude Code session files in Claude Code's own folder. The prompt said an earlier conversation existed but not where to find it, and `CLAUDE.md` files and auto memory were off, so the session logs were the only history. Each question ran three times, on cocomem 0.1.2; version 0.1.3 only changes how CocoIndex's usage events are tagged and turned off. LongMemEval has 60 questions, scored as the number answered correctly. BEAM has 100 questions at each size, scored from 0 to 1.
 
 | Benchmark | Sonnet 5.5 alone | Sonnet 5.5 with cocomem | Opus 5.5 alone | Opus 5.5 with cocomem |
 |---|---|---|---|---|
@@ -32,18 +26,11 @@ LongMemEval has 60 questions, scored as the number answered correctly. BEAM has 
 | BEAM 1M (conversations of about 1M tokens) | 0.28 | 0.69 | 0.31 | 0.74 |
 | BEAM 10M (conversations of about 10M tokens) | 0.18 | 0.59 | 0.22 | 0.67 |
 
-**Without cocomem,** Claude Code looked at its history in at most a third of the runs. On BEAM it almost never looked, and it answered the rest without the history.
+Without cocomem, Claude Code looked at its history in at most a third of the runs, and almost never on BEAM. It answered the rest without the history. With cocomem installed, it looked in every run, which is also why those runs cost more.
 
-**With cocomem installed,** it looked in every run. That is also why those runs cost more.
+Compared with Claude Code told in the prompt where the raw logs are, cocomem cost 0.5 to 0.8 as much. With Opus 5.5 it scored about the same on three of the four benchmarks and 0.04 lower on BEAM 10M. With Sonnet 5.5 it scored the same on V1-S and lower on the other three, by the most on BEAM 10M (0.10).
 
-**Against Claude Code told in the prompt where the raw logs are,** cocomem cost 0.5 to 0.8 as much:
-- **With Opus 5.5:** about the same score on three of the four benchmarks, and 0.04 lower on BEAM 10M.
-- **With Sonnet 5.5:** the same on V1-S and lower on the other three, by the most on BEAM 10M (0.10).
-
-**More detail:**
-- **Full results:** section 18 of [specs/benchmark_plan.md](specs/benchmark_plan.md), with 95% intervals and costs. The harness is in [`bench/longmemeval/`](bench/longmemeval/).
-- **Walk-through:** the [announcement post](https://cocoindex.io/blogs/cocomem/).
-- **Origin:** the approach follows [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory), which found that an agent searching its own raw event log beats or matches specialised memory systems.
+Section 18 of [specs/benchmark_plan.md](specs/benchmark_plan.md) has the full results, with 95% intervals and costs, and the harness is in [`bench/longmemeval/`](bench/longmemeval/). The [announcement post](https://cocoindex.io/blogs/cocomem/) walks through them. The approach follows [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory), which found that an agent searching its own raw event log beats or matches specialised memory systems.
 
 ## Install and set up
 
@@ -115,10 +102,7 @@ The background process starts on first use and stops after three idle hours; the
 
 ## Usage events
 
-cocomem itself sends nothing. CocoIndex, which cocomem runs on, sends a few anonymous usage events each time cocomem's background process starts:
-- **Included:** the event name, the platform (such as `aarch64-macos`), the Python and CocoIndex versions, and the tag `cocomem`.
-- **Never included:** session text, paths, project names or machine identifiers.
-- **Where they go:** [Scarf](https://about.scarf.sh/), which sees your IP address as any web server does.
+cocomem itself sends nothing. CocoIndex, which cocomem runs on, sends a few anonymous usage events each time cocomem's background process starts. Each event includes the event name, the platform (such as `aarch64-macos`), the Python and CocoIndex versions, and the tag `cocomem`. It never includes session text, paths, project names or machine identifiers. The events go to [Scarf](https://about.scarf.sh/), which sees your IP address as any web server does.
 
 To turn them off, add this to your shell profile (such as `~/.zshrc`) and restart the background process:
 
@@ -127,9 +111,7 @@ export COCOINDEX_DISABLE_USAGE_TRACKING=1
 cocomem daemon restart
 ```
 
-Two setups need one more step:
-- **Login service:** if cocomem runs as one, run `cocomem daemon install` again instead of `cocomem daemon restart`.
-- **Codex:** if you set it up with cocomem 0.1.2 or earlier, run `cocomem install codex` again so Codex passes the variable to cocomem.
+If cocomem runs as a login service, run `cocomem daemon install` again instead of `cocomem daemon restart`. If you set up Codex with cocomem 0.1.2 or earlier, run `cocomem install codex` again so Codex passes the variable to cocomem.
 
 Details are on CocoIndex's [telemetry page](https://cocoindex.io/docs/about/telemetry/).
 
