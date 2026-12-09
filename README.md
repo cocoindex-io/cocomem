@@ -6,47 +6,44 @@ cocomem indexes the session logs that Claude Code and Codex already write, keeps
 
 ## Why
 
-Claude Code and Codex write every session to disk while it runs: each prompt, answer, tool call and tool result. A new session reads none of it, and a long session that gets compacted keeps only a summary of its own earlier turns. Several things are left on disk where the agent doesn't see them:
+Claude Code and Codex write every session to disk as it runs: prompts, answers, tool calls and tool results. A new session doesn't read any of it, and a long session that gets compacted keeps only a summary of its earlier turns. So when you ask why a test was flaky last week, the answer is on your disk but not in front of the agent.
 
-- why a test was flaky last week;
-- what you decided about a design;
-- the command that finally worked.
+With cocomem installed, the agent searches that history when it needs to:
 
-With cocomem, the agent finds them itself:
+- You can ask about earlier work in a normal prompt, such as why a file changed or how a bug was fixed. The agent finds the session and reads the conversation around it.
+- At the start of each session, the agent is told to check what you said earlier about the topic of your request. Instructions like "use pnpm" carry over to new sessions (see [below](#the-users-words-count-other-text-is-a-record)).
+- After a compaction, the agent can read its own earlier turns in full.
+- There are no memory files to write or maintain. cocomem searches the logs the agents already keep.
 
-- **Ask about past work in an ordinary prompt.** Ask why a file changed or how something was fixed before. The agent searches its earlier sessions and reads the conversation around what it finds; nobody has to dig up or paste an old transcript.
-- **What you said before still counts.** At the start of each session the agent is told to check what you said earlier on the topic of a new request. So "use pnpm" or "keep commits small" from last week still applies (see [below](#the-users-words-count-other-text-is-a-record)).
-- **Compaction loses less.** After a compaction, the agent can read back its own earlier turns, word for word.
-- **Nothing to curate.** There are no memory files to write or prune. Extracting memories decides what matters before anyone knows the question; searching the full log decides when the question comes.
+## Benchmarks
 
-## Does it help?
+We ran Claude Code on two long-term memory benchmarks, LongMemEval and BEAM:
+- Each history was written as Claude Code session files in Claude Code's own folder.
+- The prompt said an earlier conversation existed, but not where to find it.
+- `CLAUDE.md` files and auto memory were off, so the session logs were the only history.
+- Each question ran three times, on cocomem 0.1.2. Version 0.1.3 only changes how CocoIndex's usage events are tagged and turned off.
 
-We ran Claude Code on two long-term memory benchmarks, LongMemEval and BEAM, set up as a user gets it out of the box:
-
-- each history is written as Claude Code session files in Claude Code's own folder;
-- the prompt says an earlier conversation exists, but not where;
-- `CLAUDE.md` files and auto memory are off, so the logs are the only history.
-
-Every question ran three times, on cocomem 0.1.2; 0.1.3 changes only how CocoIndex's usage events are tagged and turned off. LongMemEval has 60 questions, and its scores are questions right; BEAM has 100 questions at each size, scored from 0 to 1.
+LongMemEval has 60 questions, scored as the number answered correctly. BEAM has 100 questions at each size, scored from 0 to 1.
 
 | Benchmark | Sonnet 5.5 alone | Sonnet 5.5 with cocomem | Opus 5.5 alone | Opus 5.5 with cocomem |
 |---|---|---|---|---|
 | LongMemEval V1-S (about 50 chat sessions of history) | 12.0 | 56.3 | 22.7 | 58.0 |
-| LongMemEval V1-M (10× the history) | 11.7 | 54.0 | 22.3 | 57.3 |
+| LongMemEval V1-M (10 times the history) | 11.7 | 54.0 | 22.3 | 57.3 |
 | BEAM 1M (conversations of about 1M tokens) | 0.28 | 0.69 | 0.31 | 0.74 |
 | BEAM 10M (conversations of about 10M tokens) | 0.18 | 0.59 | 0.22 | 0.67 |
 
-- **Alone, Claude Code seldom looks.** It looked at its history in at most a third of the runs, and almost never on BEAM's long conversations. The rest it answered from nothing.
-- **With cocomem installed, it looked in every run.** That is also why it costs more than going without: it reads history the agent otherwise skips.
-- **Against an agent told where the raw logs are,** cocomem costs 0.5 to 0.8 as much.
-  - With Opus 5.5 it scores about the same on three of the four benchmarks, and 0.04 lower on BEAM 10M.
-  - With Sonnet 5.5 it is level on V1-S and behind on the other three, most on BEAM 10M (0.10).
+**Without cocomem,** Claude Code looked at its history in at most a third of the runs. On BEAM it almost never looked, and it answered the rest without the history.
 
-**Where to read more:**
+**With cocomem installed,** it looked in every run. That is also why those runs cost more.
 
-- **The full results:** [specs/benchmark_plan.md](specs/benchmark_plan.md), section 18, has the setup, every number with its 95% interval and cost, and the checks. The harness is in [`bench/longmemeval/`](bench/longmemeval/).
-- **The walk-through:** the [announcement post](https://cocoindex.io/blogs/cocomem/).
-- **The idea:** it comes from [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory), which found that an agent searching its own raw event log beats or matches specialised memory systems.
+**Against Claude Code told in the prompt where the raw logs are,** cocomem cost 0.5 to 0.8 as much:
+- **With Opus 5.5:** about the same score on three of the four benchmarks, and 0.04 lower on BEAM 10M.
+- **With Sonnet 5.5:** the same on V1-S and lower on the other three, by the most on BEAM 10M (0.10).
+
+**More detail:**
+- **Full results:** section 18 of [specs/benchmark_plan.md](specs/benchmark_plan.md), with 95% intervals and costs. The harness is in [`bench/longmemeval/`](bench/longmemeval/).
+- **Walk-through:** the [announcement post](https://cocoindex.io/blogs/cocomem/).
+- **Origin:** the approach follows [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory), which found that an agent searching its own raw event log beats or matches specialised memory systems.
 
 ## Install and set up
 
@@ -118,22 +115,23 @@ The background process starts on first use and stops after three idle hours; the
 
 ## Usage events
 
-cocomem sends nothing of its own. CocoIndex, which it runs on, sends a few anonymous usage events each time cocomem's background process starts.
+cocomem itself sends nothing. CocoIndex, which cocomem runs on, sends a few anonymous usage events each time cocomem's background process starts:
+- **Included:** the event name, the platform (such as `aarch64-macos`), the Python and CocoIndex versions, and the tag `cocomem`.
+- **Never included:** session text, paths, project names or machine identifiers.
+- **Where they go:** [Scarf](https://about.scarf.sh/), which sees your IP address as any web server does.
 
-- **Sent:** the event's name, the platform (such as `aarch64-macos`), the Python and CocoIndex versions, and the tag `cocomem`. [Scarf](https://about.scarf.sh/), which receives them, sees your IP address, as any web server does.
-- **Never sent:** session text, paths, project names or machine identifiers.
-
-To turn them off, set this in your shell profile (such as `~/.zshrc`) and restart the background process:
+To turn them off, add this to your shell profile (such as `~/.zshrc`) and restart the background process:
 
 ```bash
 export COCOINDEX_DISABLE_USAGE_TRACKING=1
 cocomem daemon restart
 ```
 
-- **Login service:** if cocomem runs as one, run `cocomem daemon install` again instead of `restart`.
-- **Codex:** if you set it up with cocomem 0.1.2 or earlier, run `cocomem install codex` again so its MCP server gets the variable too.
+Two setups need one more step:
+- **Login service:** if cocomem runs as one, run `cocomem daemon install` again instead of `cocomem daemon restart`.
+- **Codex:** if you set it up with cocomem 0.1.2 or earlier, run `cocomem install codex` again so Codex passes the variable to cocomem.
 
-CocoIndex's [telemetry page](https://cocoindex.io/docs/about/telemetry/) has the details.
+Details are on CocoIndex's [telemetry page](https://cocoindex.io/docs/about/telemetry/).
 
 ## Development
 
