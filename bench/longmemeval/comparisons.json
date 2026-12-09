@@ -1,0 +1,2551 @@
+{
+ "_doc": "Cells and reports for compare.py. A cell is one arm of one split over run folders under $COCOMEM_BENCH_DIR/runs; a report is what one spec section cites.",
+ "cells": {
+  "10m/sonnet/b2/baseline": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-v2",
+    "beam-10m-v2r2",
+    "beam-10m-v2r3",
+    "beam-10m-lb-old-r1",
+    "beam-10m-lb-old-r2",
+    "beam-10m-lb-old-r3"
+   ],
+   "note": "cocomem b8dc973, three runs"
+  },
+  "10m/sonnet/b2/L1": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-lb-new-s1",
+    "beam-10m-lb-new-s2",
+    "beam-10m-lb-new-s3",
+    "beam-10m-lb-new-r1",
+    "beam-10m-lb-new-r2",
+    "beam-10m-lb-new-r3"
+   ],
+   "note": "cocomem 50a4709 (#10)"
+  },
+  "10m/sonnet/b2/L2": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-lb2-s1",
+    "beam-10m-lb2-s2",
+    "beam-10m-lb2-s3",
+    "beam-10m-lb2-r1",
+    "beam-10m-lb2-r2",
+    "beam-10m-lb2-r3"
+   ],
+   "note": "cocomem cdcaa80 (#12)"
+  },
+  "10m/sonnet/b2/L2b": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-lb3-s1",
+    "beam-10m-lb3-s2",
+    "beam-10m-lb3-s3",
+    "beam-10m-lb3-r1",
+    "beam-10m-lb3-r2",
+    "beam-10m-lb3-r3"
+   ],
+   "note": "cocomem f687c7f (#13)"
+  },
+  "10m/sonnet/b2/L2c": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-lb4-s1",
+    "beam-10m-lb4-s2",
+    "beam-10m-lb4-r1",
+    "beam-10m-lb4-r2"
+   ],
+   "note": "cocomem ee577e3 (#14), two runs"
+  },
+  "10m/sonnet/b2/L1-first2": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-lb-new-s1",
+    "beam-10m-lb-new-s2",
+    "beam-10m-lb-new-r1",
+    "beam-10m-lb-new-r2"
+   ],
+   "note": "layer 1, its first two runs"
+  },
+  "10m/sonnet/b2/L2b-first2": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-lb3-s1",
+    "beam-10m-lb3-s2",
+    "beam-10m-lb3-r1",
+    "beam-10m-lb3-r2"
+   ],
+   "note": "layer 2b, its first two runs"
+  },
+  "10m/sonnet/b2/L3": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-lb5-s1",
+    "beam-10m-lb5-r1"
+   ],
+   "note": "cocomem b46e69a (#15), the code of main 49ba85e"
+  },
+  "10m/opus/b2/baseline": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-o-old-s1",
+    "beam-10m-o-old-r1"
+   ]
+  },
+  "1m/opus/b2/baseline": {
+   "split": "beam-1m",
+   "arm": "b2",
+   "runs": [
+    "beam-1m-o-old-s1",
+    "beam-1m-o-old-r1"
+   ]
+  },
+  "m/opus/b2/baseline": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-o-old-r1"
+   ]
+  },
+  "10m/opus/b2/L2c": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-o-lb4-s1",
+    "beam-10m-o-lb4-r1"
+   ]
+  },
+  "1m/opus/b2/L2c": {
+   "split": "beam-1m",
+   "arm": "b2",
+   "runs": [
+    "beam-1m-o-lb4-s1",
+    "beam-1m-o-lb4-r1"
+   ]
+  },
+  "m/opus/b2/L2c": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-o-lb4-r1"
+   ]
+  },
+  "10m/opus/b2/L3": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-o-lb5-s1",
+    "beam-10m-o-lb5-r1"
+   ]
+  },
+  "1m/opus/b2/L3": {
+   "split": "beam-1m",
+   "arm": "b2",
+   "runs": [
+    "beam-1m-o-lb5-s1",
+    "beam-1m-o-lb5-r1"
+   ]
+  },
+  "m/opus/b2/L3": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-o-lb5-r1"
+   ]
+  },
+  "1m/sonnet/b2/baseline": {
+   "split": "beam-1m",
+   "arm": "b2",
+   "runs": [
+    "beam-1m-v2",
+    "beam-1m-old-r1"
+   ],
+   "note": "cocomem b8dc973; the slice from beam-1m-v2"
+  },
+  "1m/sonnet/b2/L2c": {
+   "split": "beam-1m",
+   "arm": "b2",
+   "runs": [
+    "beam-1m-lb4-s1",
+    "beam-1m-lb4-r1"
+   ]
+  },
+  "1m/sonnet/b2/L3": {
+   "split": "beam-1m",
+   "arm": "b2",
+   "runs": [
+    "beam-1m-lb5-s1",
+    "beam-1m-lb5-r1"
+   ]
+  },
+  "10m/sonnet/a1/baseline": {
+   "split": "beam-10m",
+   "arm": "a1",
+   "runs": [
+    "beam-10m-v2",
+    "beam-10m-v2r2",
+    "beam-10m-v2r3"
+   ],
+   "note": "three runs; A1 does not use cocomem"
+  },
+  "10m/sonnet/a1/drift": {
+   "split": "beam-10m",
+   "arm": "a1",
+   "runs": [
+    "beam-10m-a1-drift"
+   ],
+   "note": "one fresh A1 run, during the look-back work"
+  },
+  "10m/sonnet/a2/baseline": {
+   "split": "beam-10m",
+   "arm": "a2",
+   "runs": [
+    "beam-10m-v2",
+    "beam-10m-v2r2",
+    "beam-10m-v2r3"
+   ],
+   "note": "cocomem b8dc973, three runs"
+  },
+  "10m/sonnet/a2/main": {
+   "split": "beam-10m",
+   "arm": "a2",
+   "runs": [
+    "beam-10m-main-r1"
+   ],
+   "note": "cocomem 49ba85e"
+  },
+  "10m/opus/a1/main": {
+   "split": "beam-10m",
+   "arm": "a1",
+   "runs": [
+    "beam-10m-o-main-r1"
+   ]
+  },
+  "10m/opus/a2/main": {
+   "split": "beam-10m",
+   "arm": "a2",
+   "runs": [
+    "beam-10m-o-main-r1"
+   ]
+  },
+  "1m/sonnet/a0/old": {
+   "split": "beam-1m",
+   "arm": "a0",
+   "runs": [
+    "beam-1m-slice"
+   ],
+   "note": "one run; no cocomem in this arm"
+  },
+  "1m/sonnet/a1/old": {
+   "split": "beam-1m",
+   "arm": "a1",
+   "runs": [
+    "beam-1m-slice"
+   ],
+   "note": "one run; no cocomem in this arm"
+  },
+  "1m/sonnet/a2/main": {
+   "split": "beam-1m",
+   "arm": "a2",
+   "runs": [
+    "beam-1m-main-r1"
+   ]
+  },
+  "1m/opus/a0/main": {
+   "split": "beam-1m",
+   "arm": "a0",
+   "runs": [
+    "beam-1m-o-main-r1"
+   ]
+  },
+  "1m/opus/a1/main": {
+   "split": "beam-1m",
+   "arm": "a1",
+   "runs": [
+    "beam-1m-o-main-r1"
+   ]
+  },
+  "1m/opus/a2/main": {
+   "split": "beam-1m",
+   "arm": "a2",
+   "runs": [
+    "beam-1m-o-main-r1"
+   ]
+  },
+  "m/sonnet/b2/baseline": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-old-r1",
+    "m-b2-old-r2",
+    "m-b2-old-r3"
+   ],
+   "note": "cocomem b8dc973"
+  },
+  "m/sonnet/b2/L1": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-new-r1",
+    "m-b2-new-r2",
+    "m-b2-new-r3"
+   ]
+  },
+  "m/sonnet/b2/L2": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-lb2-r1",
+    "m-b2-lb2-r2",
+    "m-b2-lb2-r3"
+   ]
+  },
+  "m/sonnet/b2/L2b": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-lb3-r1",
+    "m-b2-lb3-r2",
+    "m-b2-lb3-r3"
+   ]
+  },
+  "m/sonnet/b2/L2c": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-lb4-r1",
+    "m-b2-lb4-r2"
+   ]
+  },
+  "m/sonnet/b2/L3": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-lb5-r1"
+   ]
+  },
+  "m/sonnet/b2/baseline-first2": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-old-r1",
+    "m-b2-old-r2"
+   ]
+  },
+  "m/sonnet/b2/L1-first2": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-new-r1",
+    "m-b2-new-r2"
+   ]
+  },
+  "m/sonnet/b2/L2b-first2": {
+   "split": "m",
+   "arm": "b2",
+   "runs": [
+    "m-b2-lb3-r1",
+    "m-b2-lb3-r2"
+   ]
+  },
+  "m/sonnet/a1/old": {
+   "split": "m",
+   "arm": "a1",
+   "runs": [
+    "m-r1",
+    "m-r2",
+    "m-r3"
+   ],
+   "note": "three runs; no cocomem in this arm"
+  },
+  "m/sonnet/a2/main": {
+   "split": "m",
+   "arm": "a2",
+   "runs": [
+    "m-main-r1"
+   ]
+  },
+  "m/opus/a1/main": {
+   "split": "m",
+   "arm": "a1",
+   "runs": [
+    "m-o-main-r1"
+   ]
+  },
+  "m/opus/a2/main": {
+   "split": "m",
+   "arm": "a2",
+   "runs": [
+    "m-o-main-r1"
+   ]
+  },
+  "s/sonnet/a0/old": {
+   "split": "s",
+   "arm": "a0",
+   "runs": [
+    "s-r1",
+    "s-r2",
+    "s-r3"
+   ],
+   "note": "three runs; no cocomem in this arm"
+  },
+  "s/sonnet/a1/old": {
+   "split": "s",
+   "arm": "a1",
+   "runs": [
+    "s-r1",
+    "s-r2",
+    "s-r3"
+   ],
+   "note": "three runs; no cocomem in this arm"
+  },
+  "s/sonnet/b1/old": {
+   "split": "s",
+   "arm": "b1",
+   "runs": [
+    "s-r1",
+    "s-r2",
+    "s-r3"
+   ],
+   "note": "three runs; no cocomem in this arm"
+  },
+  "s/sonnet/a2/main": {
+   "split": "s",
+   "arm": "a2",
+   "runs": [
+    "s-main-r1"
+   ]
+  },
+  "s/sonnet/b2/main": {
+   "split": "s",
+   "arm": "b2",
+   "runs": [
+    "s-main-r1"
+   ]
+  },
+  "s/opus/a0/main": {
+   "split": "s",
+   "arm": "a0",
+   "runs": [
+    "s-o-main-r1"
+   ]
+  },
+  "s/opus/a1/main": {
+   "split": "s",
+   "arm": "a1",
+   "runs": [
+    "s-o-main-r1"
+   ]
+  },
+  "s/opus/a2/main": {
+   "split": "s",
+   "arm": "a2",
+   "runs": [
+    "s-o-main-r1"
+   ]
+  },
+  "s/opus/b1/main": {
+   "split": "s",
+   "arm": "b1",
+   "runs": [
+    "s-o-main-r1"
+   ]
+  },
+  "s/opus/b2/main": {
+   "split": "s",
+   "arm": "b2",
+   "runs": [
+    "s-o-main-r1"
+   ]
+  },
+  "10m/sonnet/b2/baseline-slice": {
+   "split": "beam-10m",
+   "arm": "b2",
+   "runs": [
+    "beam-10m-v2",
+    "beam-10m-v2r2",
+    "beam-10m-v2r3"
+   ],
+   "note": "cocomem b8dc973, three runs of the slice only"
+  }
+ },
+ "reports": {
+  "lookback-1": {
+   "title": "specs/lookback_plan.md section 1: the problem, measured (BEAM 10M slice, three runs on b8dc973)",
+   "blocks": [
+    {
+     "title": "Looking, seeing the evidence, and the score, by arm",
+     "rows": [
+      {
+       "cell": "10m/sonnet/a1/baseline",
+       "label": "A1",
+       "sets": [
+        "type:instruction_following",
+        "type:preference_following",
+        "others"
+       ],
+       "metrics": [
+        "never_looked",
+        "evidence",
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/a2/baseline",
+       "label": "A2",
+       "sets": [
+        "type:instruction_following",
+        "type:preference_following",
+        "others"
+       ],
+       "metrics": [
+        "never_looked",
+        "evidence",
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/baseline-slice",
+       "label": "B2",
+       "sets": [
+        "type:instruction_following",
+        "type:preference_following",
+        "others"
+       ],
+       "metrics": [
+        "never_looked",
+        "evidence",
+        "score"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "lookback-6": {
+   "title": "specs/lookback_plan.md section 6: layer 1 (cocomem #10)",
+   "blocks": [
+    {
+     "title": "BEAM 10M, B2",
+     "rows": [
+      {
+       "cell": "10m/sonnet/b2/baseline",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "never_looked",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/baseline",
+       "sets": [
+        "others",
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/baseline",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L1",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "never_looked",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L1",
+       "sets": [
+        "others",
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L1",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "10m/sonnet/b2/L1",
+       "b": "10m/sonnet/b2/baseline",
+       "sets": [
+        "target",
+        "others",
+        "slice"
+       ],
+       "label": "layer 1 minus baseline"
+      }
+     ]
+    },
+    {
+     "title": "B2 minus A1 on the 10M slice",
+     "pairs": [
+      {
+       "a": "10m/sonnet/b2/baseline",
+       "b": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "label": "baseline B2 minus A1"
+      },
+      {
+       "a": "10m/sonnet/b2/L1",
+       "b": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "label": "layer 1 B2 minus A1"
+      }
+     ]
+    },
+    {
+     "title": "A1 drift check",
+     "rows": [
+      {
+       "cell": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/a1/drift",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "LongMemEval V1-M, B2",
+     "rows": [
+      {
+       "cell": "m/sonnet/b2/baseline",
+       "sets": [
+        "all",
+        "type:single-session-preference"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/L1",
+       "sets": [
+        "all",
+        "type:single-session-preference"
+       ],
+       "metrics": [
+        "score"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "lookback-7": {
+   "title": "specs/lookback_plan.md section 7: layer 2 (cocomem #12)",
+   "blocks": [
+    {
+     "title": "BEAM 10M, B2",
+     "rows": [
+      {
+       "cell": "10m/sonnet/b2/L2",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "never_looked",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2",
+       "sets": [
+        "others",
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L1",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "input_tokens"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "input_tokens"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "10m/sonnet/b2/L2",
+       "b": "10m/sonnet/b2/baseline",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "label": "layer 2 minus baseline"
+      },
+      {
+       "a": "10m/sonnet/b2/L2",
+       "b": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "label": "layer 2 B2 minus A1"
+      }
+     ]
+    },
+    {
+     "title": "LongMemEval V1-M, B2",
+     "rows": [
+      {
+       "cell": "m/sonnet/b2/L2",
+       "sets": [
+        "all",
+        "type:single-session-preference"
+       ],
+       "metrics": [
+        "score"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "m/sonnet/b2/L2",
+       "b": "m/sonnet/b2/L1",
+       "sets": [
+        "all"
+       ],
+       "label": "layer 2 against layer 1"
+      }
+     ]
+    },
+    {
+     "title": "The listing's share of tool output",
+     "rows": [
+      {
+       "cell": "10m/sonnet/b2/L2",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "listing_share"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/L2",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "listing_share"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "lookback-8": {
+   "title": "specs/lookback_plan.md section 8: layer 2b (cocomem #13)",
+   "blocks": [
+    {
+     "title": "BEAM 10M, B2",
+     "rows": [
+      {
+       "cell": "10m/sonnet/b2/L2b",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "never_looked",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2b",
+       "sets": [
+        "others",
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2b",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2b",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "input_tokens"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "10m/sonnet/b2/L2b",
+       "b": "10m/sonnet/b2/baseline",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "label": "layer 2b minus baseline"
+      },
+      {
+       "a": "10m/sonnet/b2/L2b",
+       "b": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "label": "layer 2b B2 minus A1"
+      }
+     ]
+    },
+    {
+     "title": "LongMemEval V1-M, B2",
+     "rows": [
+      {
+       "cell": "m/sonnet/b2/L2b",
+       "sets": [
+        "all",
+        "type:single-session-preference"
+       ],
+       "metrics": [
+        "score"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "m/sonnet/b2/L2b",
+       "b": "m/sonnet/b2/L1",
+       "sets": [
+        "all"
+       ],
+       "label": "layer 2b against layer 1"
+      }
+     ]
+    },
+    {
+     "title": "The listing's share of tool output",
+     "rows": [
+      {
+       "cell": "10m/sonnet/b2/L2b",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "listing_share"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/L2b",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "listing_share"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "lookback-9": {
+   "title": "specs/lookback_plan.md section 9: layer 2c (cocomem #14), first two runs of each layer",
+   "blocks": [
+    {
+     "title": "BEAM 10M, B2",
+     "rows": [
+      {
+       "cell": "10m/sonnet/b2/baseline",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/baseline",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L1-first2",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L1-first2",
+       "sets": [
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L1-first2",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2b-first2",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2b-first2",
+       "sets": [
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2b-first2",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2c",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2c",
+       "sets": [
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2c",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "10m/sonnet/b2/L1-first2",
+       "b": "10m/sonnet/b2/baseline",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "label": "L1-first2 minus baseline"
+      },
+      {
+       "a": "10m/sonnet/b2/L2b-first2",
+       "b": "10m/sonnet/b2/baseline",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "label": "L2b-first2 minus baseline"
+      },
+      {
+       "a": "10m/sonnet/b2/L2c",
+       "b": "10m/sonnet/b2/baseline",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "label": "L2c minus baseline"
+      }
+     ]
+    },
+    {
+     "title": "LongMemEval V1-M, B2, by run",
+     "rows": [
+      {
+       "cell": "m/sonnet/b2/baseline-first2",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "by_run"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/L1-first2",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "by_run"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/L2b-first2",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "by_run"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/L2c",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "by_run"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "lookback-11": {
+   "title": "specs/lookback_plan.md section 11: layer 3 (cocomem #15) on Sonnet and Opus",
+   "blocks": [
+    {
+     "title": "Scores, sonnet",
+     "rows": [
+      {
+       "cell": "10m/sonnet/b2/baseline",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/baseline",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "1m/sonnet/b2/baseline",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "1m/sonnet/b2/baseline",
+       "sets": [
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/baseline",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2c",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L2c",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "1m/sonnet/b2/L2c",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "1m/sonnet/b2/L2c",
+       "sets": [
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/L2c",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L3",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L3",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "1m/sonnet/b2/L3",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "1m/sonnet/b2/L3",
+       "sets": [
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "m/sonnet/b2/L3",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Scores, opus",
+     "rows": [
+      {
+       "cell": "10m/opus/b2/baseline",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/opus/b2/baseline",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "1m/opus/b2/baseline",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "1m/opus/b2/baseline",
+       "sets": [
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "m/opus/b2/baseline",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/opus/b2/L2c",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/opus/b2/L2c",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "1m/opus/b2/L2c",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "1m/opus/b2/L2c",
+       "sets": [
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "m/opus/b2/L2c",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/opus/b2/L3",
+       "sets": [
+        "target",
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "10m/opus/b2/L3",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ]
+      },
+      {
+       "cell": "1m/opus/b2/L3",
+       "sets": [
+        "target"
+       ],
+       "metrics": [
+        "score",
+        "evidence"
+       ]
+      },
+      {
+       "cell": "1m/opus/b2/L3",
+       "sets": [
+        "others"
+       ],
+       "metrics": [
+        "score"
+       ]
+      },
+      {
+       "cell": "m/opus/b2/L3",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "score"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Differences on the target questions, sonnet",
+     "pairs": [
+      {
+       "a": "10m/sonnet/b2/L3+1m/sonnet/b2/L3",
+       "b": "10m/sonnet/b2/L2c+1m/sonnet/b2/L2c",
+       "sets": [
+        "target"
+       ],
+       "label": "layer 3 minus 2c, 10M and 1M pooled"
+      },
+      {
+       "a": "10m/sonnet/b2/L3+1m/sonnet/b2/L3",
+       "b": "10m/sonnet/b2/baseline+1m/sonnet/b2/baseline",
+       "sets": [
+        "target"
+       ],
+       "label": "layer 3 minus baseline, pooled"
+      },
+      {
+       "a": "10m/sonnet/b2/L2c+1m/sonnet/b2/L2c",
+       "b": "10m/sonnet/b2/baseline+1m/sonnet/b2/baseline",
+       "sets": [
+        "target"
+       ],
+       "label": "layer 2c minus baseline, pooled"
+      },
+      {
+       "a": "1m/sonnet/b2/L3",
+       "b": "1m/sonnet/b2/baseline",
+       "sets": [
+        "target"
+       ],
+       "label": "held out (1M): layer 3 minus baseline"
+      },
+      {
+       "a": "10m/sonnet/b2/L3",
+       "b": "10m/sonnet/b2/L2c",
+       "sets": [
+        "target"
+       ],
+       "label": "10M: layer 3 minus 2c"
+      },
+      {
+       "a": "1m/sonnet/b2/L3",
+       "b": "1m/sonnet/b2/L2c",
+       "sets": [
+        "target"
+       ],
+       "label": "1M: layer 3 minus 2c"
+      },
+      {
+       "a": "m/sonnet/b2/L3",
+       "b": "m/sonnet/b2/L2c",
+       "sets": [
+        "all"
+       ],
+       "label": "V1-M: layer 3 against 2c"
+      }
+     ]
+    },
+    {
+     "title": "Differences on the target questions, opus",
+     "pairs": [
+      {
+       "a": "10m/opus/b2/L3+1m/opus/b2/L3",
+       "b": "10m/opus/b2/L2c+1m/opus/b2/L2c",
+       "sets": [
+        "target"
+       ],
+       "label": "layer 3 minus 2c, 10M and 1M pooled"
+      },
+      {
+       "a": "10m/opus/b2/L3+1m/opus/b2/L3",
+       "b": "10m/opus/b2/baseline+1m/opus/b2/baseline",
+       "sets": [
+        "target"
+       ],
+       "label": "layer 3 minus baseline, pooled"
+      },
+      {
+       "a": "10m/opus/b2/L2c+1m/opus/b2/L2c",
+       "b": "10m/opus/b2/baseline+1m/opus/b2/baseline",
+       "sets": [
+        "target"
+       ],
+       "label": "layer 2c minus baseline, pooled"
+      },
+      {
+       "a": "1m/opus/b2/L3",
+       "b": "1m/opus/b2/baseline",
+       "sets": [
+        "target"
+       ],
+       "label": "held out (1M): layer 3 minus baseline"
+      },
+      {
+       "a": "10m/opus/b2/L3",
+       "b": "10m/opus/b2/L2c",
+       "sets": [
+        "target"
+       ],
+       "label": "10M: layer 3 minus 2c"
+      },
+      {
+       "a": "1m/opus/b2/L3",
+       "b": "1m/opus/b2/L2c",
+       "sets": [
+        "target"
+       ],
+       "label": "1M: layer 3 minus 2c"
+      },
+      {
+       "a": "m/opus/b2/L3",
+       "b": "m/opus/b2/L2c",
+       "sets": [
+        "all"
+       ],
+       "label": "V1-M: layer 3 against 2c"
+      }
+     ]
+    }
+   ]
+  },
+  "opus-17": {
+   "title": "specs/benchmark_plan.md section 17: Opus 5.5 beside Sonnet 5.5, on cocomem main",
+   "blocks": [
+    {
+     "title": "LongMemEval V1-S",
+     "rows": [
+      {
+       "cell": "s/sonnet/a0/old",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet a0"
+      },
+      {
+       "cell": "s/sonnet/a0/old",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet a0"
+      },
+      {
+       "cell": "s/sonnet/a1/old",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet a1"
+      },
+      {
+       "cell": "s/sonnet/a1/old",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet a1"
+      },
+      {
+       "cell": "s/sonnet/a2/main",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet a2"
+      },
+      {
+       "cell": "s/sonnet/a2/main",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet a2"
+      },
+      {
+       "cell": "s/sonnet/b1/old",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet b1"
+      },
+      {
+       "cell": "s/sonnet/b1/old",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet b1"
+      },
+      {
+       "cell": "s/sonnet/b2/main",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet b2"
+      },
+      {
+       "cell": "s/sonnet/b2/main",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet b2"
+      },
+      {
+       "cell": "s/opus/a0/main",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus a0"
+      },
+      {
+       "cell": "s/opus/a0/main",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus a0"
+      },
+      {
+       "cell": "s/opus/a1/main",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus a1"
+      },
+      {
+       "cell": "s/opus/a1/main",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus a1"
+      },
+      {
+       "cell": "s/opus/a2/main",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus a2"
+      },
+      {
+       "cell": "s/opus/a2/main",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus a2"
+      },
+      {
+       "cell": "s/opus/b1/main",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus b1"
+      },
+      {
+       "cell": "s/opus/b1/main",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus b1"
+      },
+      {
+       "cell": "s/opus/b2/main",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus b2"
+      },
+      {
+       "cell": "s/opus/b2/main",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus b2"
+      }
+     ],
+     "pairs": [
+      {
+       "a": "s/sonnet/a2/main",
+       "b": "s/sonnet/a1/old",
+       "sets": [
+        "all"
+       ],
+       "label": "sonnet a2 minus a1"
+      },
+      {
+       "a": "s/sonnet/b2/main",
+       "b": "s/sonnet/a1/old",
+       "sets": [
+        "all"
+       ],
+       "label": "sonnet b2 minus a1"
+      },
+      {
+       "a": "s/sonnet/b2/main",
+       "b": "s/sonnet/b1/old",
+       "sets": [
+        "all"
+       ],
+       "label": "sonnet b2 minus b1"
+      },
+      {
+       "a": "s/opus/a2/main",
+       "b": "s/opus/a1/main",
+       "sets": [
+        "all"
+       ],
+       "label": "opus a2 minus a1"
+      },
+      {
+       "a": "s/opus/b2/main",
+       "b": "s/opus/a1/main",
+       "sets": [
+        "all"
+       ],
+       "label": "opus b2 minus a1"
+      },
+      {
+       "a": "s/opus/b2/main",
+       "b": "s/opus/b1/main",
+       "sets": [
+        "all"
+       ],
+       "label": "opus b2 minus b1"
+      },
+      {
+       "a": "s/opus/a0/main",
+       "b": "s/sonnet/a0/old",
+       "sets": [
+        "all"
+       ],
+       "label": "a0: Opus minus Sonnet"
+      },
+      {
+       "a": "s/opus/a1/main",
+       "b": "s/sonnet/a1/old",
+       "sets": [
+        "all"
+       ],
+       "label": "a1: Opus minus Sonnet"
+      },
+      {
+       "a": "s/opus/a2/main",
+       "b": "s/sonnet/a2/main",
+       "sets": [
+        "all"
+       ],
+       "label": "a2: Opus minus Sonnet"
+      },
+      {
+       "a": "s/opus/b1/main",
+       "b": "s/sonnet/b1/old",
+       "sets": [
+        "all"
+       ],
+       "label": "b1: Opus minus Sonnet"
+      },
+      {
+       "a": "s/opus/b2/main",
+       "b": "s/sonnet/b2/main",
+       "sets": [
+        "all"
+       ],
+       "label": "b2: Opus minus Sonnet"
+      }
+     ]
+    },
+    {
+     "title": "LongMemEval V1-M",
+     "rows": [
+      {
+       "cell": "m/sonnet/a1/old",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet a1"
+      },
+      {
+       "cell": "m/sonnet/a1/old",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet a1"
+      },
+      {
+       "cell": "m/sonnet/a2/main",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet a2"
+      },
+      {
+       "cell": "m/sonnet/a2/main",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet a2"
+      },
+      {
+       "cell": "m/sonnet/b2/L3",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet b2"
+      },
+      {
+       "cell": "m/sonnet/b2/L3",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet b2"
+      },
+      {
+       "cell": "m/opus/a1/main",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus a1"
+      },
+      {
+       "cell": "m/opus/a1/main",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus a1"
+      },
+      {
+       "cell": "m/opus/a2/main",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus a2"
+      },
+      {
+       "cell": "m/opus/a2/main",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus a2"
+      },
+      {
+       "cell": "m/opus/b2/L3",
+       "sets": [
+        "answerable",
+        "abstention"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus b2"
+      },
+      {
+       "cell": "m/opus/b2/L3",
+       "sets": [
+        "all"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus b2"
+      }
+     ],
+     "pairs": [
+      {
+       "a": "m/sonnet/a2/main",
+       "b": "m/sonnet/a1/old",
+       "sets": [
+        "all"
+       ],
+       "label": "sonnet a2 minus a1"
+      },
+      {
+       "a": "m/sonnet/b2/L3",
+       "b": "m/sonnet/a1/old",
+       "sets": [
+        "all"
+       ],
+       "label": "sonnet b2 minus a1"
+      },
+      {
+       "a": "m/opus/a2/main",
+       "b": "m/opus/a1/main",
+       "sets": [
+        "all"
+       ],
+       "label": "opus a2 minus a1"
+      },
+      {
+       "a": "m/opus/b2/L3",
+       "b": "m/opus/a1/main",
+       "sets": [
+        "all"
+       ],
+       "label": "opus b2 minus a1"
+      },
+      {
+       "a": "m/opus/a1/main",
+       "b": "m/sonnet/a1/old",
+       "sets": [
+        "all"
+       ],
+       "label": "a1: Opus minus Sonnet"
+      },
+      {
+       "a": "m/opus/a2/main",
+       "b": "m/sonnet/a2/main",
+       "sets": [
+        "all"
+       ],
+       "label": "a2: Opus minus Sonnet"
+      },
+      {
+       "a": "m/opus/b2/L3",
+       "b": "m/sonnet/b2/L3",
+       "sets": [
+        "all"
+       ],
+       "label": "b2: Opus minus Sonnet"
+      }
+     ]
+    },
+    {
+     "title": "BEAM 1M slice",
+     "rows": [
+      {
+       "cell": "1m/sonnet/a0/old",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet a0"
+      },
+      {
+       "cell": "1m/sonnet/a0/old",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet a0"
+      },
+      {
+       "cell": "1m/sonnet/a1/old",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet a1"
+      },
+      {
+       "cell": "1m/sonnet/a1/old",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet a1"
+      },
+      {
+       "cell": "1m/sonnet/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet a2"
+      },
+      {
+       "cell": "1m/sonnet/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet a2"
+      },
+      {
+       "cell": "1m/sonnet/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet b2"
+      },
+      {
+       "cell": "1m/sonnet/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet b2"
+      },
+      {
+       "cell": "1m/opus/a0/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus a0"
+      },
+      {
+       "cell": "1m/opus/a0/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus a0"
+      },
+      {
+       "cell": "1m/opus/a1/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus a1"
+      },
+      {
+       "cell": "1m/opus/a1/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus a1"
+      },
+      {
+       "cell": "1m/opus/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus a2"
+      },
+      {
+       "cell": "1m/opus/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus a2"
+      },
+      {
+       "cell": "1m/opus/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus b2"
+      },
+      {
+       "cell": "1m/opus/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus b2"
+      }
+     ],
+     "pairs": [
+      {
+       "a": "1m/sonnet/a2/main",
+       "b": "1m/sonnet/a1/old",
+       "sets": [
+        "slice"
+       ],
+       "label": "sonnet a2 minus a1"
+      },
+      {
+       "a": "1m/sonnet/b2/L3",
+       "b": "1m/sonnet/a1/old",
+       "sets": [
+        "slice"
+       ],
+       "label": "sonnet b2 minus a1"
+      },
+      {
+       "a": "1m/opus/a2/main",
+       "b": "1m/opus/a1/main",
+       "sets": [
+        "slice"
+       ],
+       "label": "opus a2 minus a1"
+      },
+      {
+       "a": "1m/opus/b2/L3",
+       "b": "1m/opus/a1/main",
+       "sets": [
+        "slice"
+       ],
+       "label": "opus b2 minus a1"
+      },
+      {
+       "a": "1m/opus/a0/main",
+       "b": "1m/sonnet/a0/old",
+       "sets": [
+        "slice"
+       ],
+       "label": "a0: Opus minus Sonnet"
+      },
+      {
+       "a": "1m/opus/a1/main",
+       "b": "1m/sonnet/a1/old",
+       "sets": [
+        "slice"
+       ],
+       "label": "a1: Opus minus Sonnet"
+      },
+      {
+       "a": "1m/opus/a2/main",
+       "b": "1m/sonnet/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "label": "a2: Opus minus Sonnet"
+      },
+      {
+       "a": "1m/opus/b2/L3",
+       "b": "1m/sonnet/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "label": "b2: Opus minus Sonnet"
+      }
+     ]
+    },
+    {
+     "title": "BEAM 10M slice",
+     "rows": [
+      {
+       "cell": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet a1"
+      },
+      {
+       "cell": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet a1"
+      },
+      {
+       "cell": "10m/sonnet/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet a2"
+      },
+      {
+       "cell": "10m/sonnet/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet a2"
+      },
+      {
+       "cell": "10m/sonnet/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "sonnet b2"
+      },
+      {
+       "cell": "10m/sonnet/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "sonnet b2"
+      },
+      {
+       "cell": "10m/opus/a1/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus a1"
+      },
+      {
+       "cell": "10m/opus/a1/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus a1"
+      },
+      {
+       "cell": "10m/opus/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus a2"
+      },
+      {
+       "cell": "10m/opus/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus a2"
+      },
+      {
+       "cell": "10m/opus/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "score"
+       ],
+       "label": "opus b2"
+      },
+      {
+       "cell": "10m/opus/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "cost"
+       ],
+       "label": "opus b2"
+      }
+     ],
+     "pairs": [
+      {
+       "a": "10m/sonnet/a2/main",
+       "b": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "label": "sonnet a2 minus a1"
+      },
+      {
+       "a": "10m/sonnet/b2/L3",
+       "b": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "label": "sonnet b2 minus a1"
+      },
+      {
+       "a": "10m/opus/a2/main",
+       "b": "10m/opus/a1/main",
+       "sets": [
+        "slice"
+       ],
+       "label": "opus a2 minus a1"
+      },
+      {
+       "a": "10m/opus/b2/L3",
+       "b": "10m/opus/a1/main",
+       "sets": [
+        "slice"
+       ],
+       "label": "opus b2 minus a1"
+      },
+      {
+       "a": "10m/opus/a1/main",
+       "b": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "label": "a1: Opus minus Sonnet"
+      },
+      {
+       "a": "10m/opus/a2/main",
+       "b": "10m/sonnet/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "label": "a2: Opus minus Sonnet"
+      },
+      {
+       "a": "10m/opus/b2/L3",
+       "b": "10m/sonnet/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "label": "b2: Opus minus Sonnet"
+      }
+     ]
+    },
+    {
+     "title": "BEAM 10M slice by question type",
+     "rows": [
+      {
+       "cell": "10m/sonnet/a1/baseline",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "by_type"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/a2/baseline",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "by_type"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "by_type"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "by_type"
+       ]
+      },
+      {
+       "cell": "10m/opus/a1/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "by_type"
+       ]
+      },
+      {
+       "cell": "10m/opus/a2/main",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "by_type"
+       ]
+      },
+      {
+       "cell": "10m/opus/b2/L3",
+       "sets": [
+        "slice"
+       ],
+       "metrics": [
+        "by_type"
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Why Sonnet's a2 dropped on BEAM 10M: fetching the rest of a cut search",
+     "rows": [
+      {
+       "cell": "10m/sonnet/a2/baseline",
+       "sets": [
+        "every-match",
+        "other-types"
+       ],
+       "metrics": [
+        "score",
+        "fetch_rest"
+       ]
+      },
+      {
+       "cell": "10m/sonnet/a2/main",
+       "sets": [
+        "every-match",
+        "other-types"
+       ],
+       "metrics": [
+        "score",
+        "fetch_rest"
+       ]
+      }
+     ],
+     "pairs": [
+      {
+       "a": "10m/sonnet/a2/main",
+       "b": "10m/sonnet/a2/baseline",
+       "sets": [
+        "slice",
+        "every-match",
+        "other-types"
+       ],
+       "label": "Sonnet a2, main minus b8dc973"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}
