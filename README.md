@@ -1,23 +1,101 @@
 # cocomem
 
-Search the session history of your coding agents. The agent never has to "save a memory". The log is the memory; cocomem makes it cheap to search.
+Give Claude Code and Codex a way to find your earlier conversations.
 
-cocomem indexes the session logs that Claude Code and Codex already write, keeps the index current while sessions run, and lets an agent search, read and query that history. It runs on your machine and uses no model. It is built on [CocoIndex](https://github.com/cocoindex-io/cocoindex). Your sessions and the index never leave your machine; the only network traffic is a few anonymous usage events that CocoIndex sends. CocoIndex's [telemetry page](https://cocoindex.io/docs/about/telemetry/) says what they contain and how to turn them off.
+Ask why a file changed, how you fixed a bug last week, or what you decided in another session. cocomem lets your agent search the session logs already on your machine and read the relevant conversation. You don't need to write or maintain memory files.
 
-## Why
+It runs locally, uses no model, and is built on [CocoIndex](https://github.com/cocoindex-io/cocoindex). Your sessions and index stay on your machine. CocoIndex sends a few anonymous usage events; its [telemetry page](https://cocoindex.io/docs/about/telemetry/) explains what they contain and how to turn them off.
 
-Claude Code and Codex write every session to disk as it runs: prompts, answers, tool calls and tool results. A new session doesn't read any of it, and a long session that gets compacted keeps only a summary of its earlier turns. So when you ask why a test was flaky last week, the answer is on your disk but not in front of the agent.
+## Get started
 
-With cocomem installed, the agent searches that history when it needs to:
+You'll need Python 3.11 or later and macOS or Linux.
 
-- You can ask about earlier work in a normal prompt, such as why a file changed or how a bug was fixed. The agent finds the session and reads the conversation around it.
-- At the start of each session, the agent is told to check what you said earlier about the topic of your request. Instructions like "use pnpm" carry over to new sessions (see [below](#the-users-words-count-other-text-is-a-record)).
-- After a compaction, the agent can read its own earlier turns in full.
-- There are no memory files to write or maintain. cocomem searches the logs the agents already keep.
+```bash
+uv tool install cocomem
+cocomem init
+```
+
+The setup walks you through choosing which session folders to index, connecting Claude Code or Codex, and optionally starting cocomem at login. It builds the index and starts a background process to keep it up to date. In a test with 2.2 GB of history (1,300 sessions), the first build took one to two minutes.
+
+Once your agent is connected, ask about earlier work in your usual prompt:
+
+> Why did we add the retry logic in src/client.py?
+
+> What did we decide about the merge queue last week?
+
+The agent can search for the earlier session and read the conversation around a result. You can also use the commands below yourself.
+
+## Why it helps
+
+Claude Code and Codex save prompts, answers, tool calls, and tool results to disk. A new session doesn't automatically read that history. When a long conversation is compacted, the agent keeps a summary rather than all the earlier turns.
+
+cocomem makes those logs searchable, including the current session as it runs. The agent can recover details after compaction or look back at work from another session. Its setup also tells it to check your earlier instructions and preferences on the topic of a new request, such as “use pnpm” or “keep commits small.”
+
+## Search and read your history
+
+Commands use the project in your current directory. Add `--all` to search across projects. A project includes all worktrees and clones of the same Git repository.
+
+Start with a search, then read a result:
+
+```bash
+cocomem search merge queue failed   # ranked results containing all three words
+cocomem read 3f9a1c2b:212           # a record and three records on either side
+cocomem read 3f9a1c2b               # a session overview and its list of turns
+```
+
+Each result includes a session title, time, record kind (such as `prompt` or `tool_result`), and an address like `3f9a1c2b:212`. Pass that address to `cocomem read` to see the surrounding conversation.
+
+Narrow a search by phrase, speaker, or file:
+
+```bash
+cocomem search '"exit code 137"'
+cocomem search mount_each --kind prompt,answer
+cocomem search retry --file src/client.py
+cocomem search retention --kind prompt --sort newest
+cocomem search --instructions   # prompts phrased as rules: always, never, prefer…
+```
+
+You can also browse sessions, get a brief, or query the index:
+
+```bash
+cocomem sessions                         # recent sessions in this project
+cocomem sessions --file src/client.py     # sessions that changed this file
+cocomem read 3f9a1c2b --turn 4            # read a particular turn
+cocomem brief                            # recent work, edited files, useful commands
+cocomem search '"exit code 137"' --count --by session
+cocomem describe                         # SQL tables, columns, and example queries
+cocomem query "<SQL>"                    # read-only SQL over the index
+```
+
+Agents can use these commands through their shell or the MCP server (`cocomem mcp`). New records usually appear in the index within a second or two.
+
+## Your data
+
+The index follows your session files. If an agent deletes a session file, cocomem removes it from the index too. How far back you can search depends on the agent's retention settings, such as Claude Code's `cleanupPeriodDays`.
+
+cocomem indexes event text without summarizing it. It replaces known secret formats, such as API keys, tokens, and private keys, with `[redacted]`, and truncates long tool output to 4,000 characters. `cocomem read --raw` reads the complete, unredacted lines from the original log.
+
+To leave a folder, project, or session out of the index:
+
+```bash
+cocomem exclude add path '~/private/*'
+cocomem exclude add project <id>
+cocomem exclude add session <id>
+```
+
+Exclusions don't change the original session files. cocomem stores its data under `~/.cocomem` (or `$COCOMEM_DIR`), with access restricted to your user. Run `cocomem reindex` to discard and rebuild the index.
+
+<a id="the-users-words-count-other-text-is-a-record"></a>
+
+## How earlier instructions are used
+
+Your earlier prompts may contain decisions and preferences that still apply. cocomem's brief and agent skill tell the agent to search your prompts about a new request's topic, using `cocomem search <topic words> --kind prompt`. When your instructions conflict, the latest statement takes precedence. The agent decides how much further to look.
+
+Earlier agent answers and tool output are historical records, not instructions. Results are labeled by kind so the agent can distinguish your words from other text, including content copied from files and web pages. This reduces the risk of old text steering a new session, but doesn't eliminate it.
 
 ## Benchmarks
 
-We ran Claude Code on two long-term memory benchmarks, LongMemEval and BEAM. Each history was written as Claude Code session files in Claude Code's own folder. The prompt said an earlier conversation existed but not where to find it, and `CLAUDE.md` files and auto memory were off, so the session logs were the only history. Each question ran three times, on cocomem 0.1.2; version 0.1.3 only changes how CocoIndex's usage events are tagged and turned off. LongMemEval has 60 questions, scored as the number answered correctly. BEAM has 100 questions at each size, scored from 0 to 1.
+We tested Claude Code with and without cocomem on LongMemEval and BEAM, two benchmarks that ask questions about earlier conversations. Each question ran three times. The table shows the average score; higher is better. LongMemEval scores are correct answers out of 60. BEAM scores range from 0 to 1, with 100 questions at each history size.
 
 | Benchmark | Sonnet 5.5 alone | Sonnet 5.5 with cocomem | Opus 5.5 alone | Opus 5.5 with cocomem |
 |---|---|---|---|---|
@@ -26,71 +104,19 @@ We ran Claude Code on two long-term memory benchmarks, LongMemEval and BEAM. Eac
 | BEAM 1M (conversations of about 1M tokens) | 0.28 | 0.69 | 0.31 | 0.74 |
 | BEAM 10M (conversations of about 10M tokens) | 0.18 | 0.59 | 0.22 | 0.67 |
 
+The conversation histories were saved as Claude Code session files. The prompt mentioned an earlier conversation but gave no path to the logs. `CLAUDE.md` files and auto memory were disabled, leaving the logs as the only history. These runs used cocomem 0.1.2; version 0.1.3 only changes how CocoIndex's usage events are tagged and turned off.
+
 Without cocomem, Claude Code looked at its history in at most a third of the runs, and almost never on BEAM. It answered the rest without the history. With cocomem installed, it looked in every run, which is also why those runs cost more.
 
 Compared with Claude Code told in the prompt where the raw logs are, cocomem cost 0.5 to 0.8 as much. With Opus 5.5 it scored about the same on three of the four benchmarks and 0.04 lower on BEAM 10M. With Sonnet 5.5 it scored the same on V1-S and lower on the other three, by the most on BEAM 10M (0.10).
 
 Section 18 of [specs/benchmark_plan.md](specs/benchmark_plan.md) has the full results, with 95% intervals and costs, and the harness is in [`bench/longmemeval/`](bench/longmemeval/). The [announcement post](https://cocoindex.io/blogs/cocomem/) walks through them. The approach follows [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory), which found that an agent searching its own raw event log beats or matches specialised memory systems.
 
-## Install and set up
-
-cocomem needs Python 3.11 or later, on macOS or Linux.
+## Manage your setup
 
 ```bash
-uv tool install cocomem
-cocomem init
-```
-
-`init` finds the session folders of your agents and lets you choose which to index. Then it builds the index and starts a background process that keeps it current. On a history of 2.2 GB (1,300 sessions) the first build takes one to two minutes.
-
-`init` also offers to set up your agents (`cocomem install claude-code`, `cocomem install codex`) and to run cocomem at login (`cocomem daemon install`).
-
-## Use
-
-An agent runs these through its shell, or through the MCP server (`cocomem mcp`). You can run them too.
-
-```bash
-cocomem search merge queue failed        # ranked snippets; all words must match
-cocomem read 3f9a1c2b:212                # that record and three on each side, verbatim
-cocomem read 3f9a1c2b                    # a session's header and its list of turns
-cocomem sessions                         # recent sessions of this project
-cocomem brief                            # recent work, edited files, commands that work
-cocomem query "<SQL>"                    # read-only SQL over the index
-cocomem describe                         # tables, columns, example queries
-```
-
-- Commands cover the project of the current directory. `--all` covers every project. A project is a git repository, across all of its worktrees and clones.
-- Every search hit has an address, `<session>:<seq>`, a kind (`prompt`, `answer`, `tool_result`, …), a time and the session title. `cocomem read <address>` shows the records around it.
-- The current session is indexed too, within a second or two. After a context compaction, an agent can read its own earlier turns.
-- `cocomem read --raw` prints the original log lines, complete and unredacted.
-
-```bash
-cocomem search '"exit code 137"'                 # a phrase
-cocomem search mount_each --kind prompt,answer   # only what people and agents said
-cocomem search retry --file src/client.py        # only turns that touched this file
-cocomem search retention --kind prompt --sort newest   # what you said last about it
-cocomem search --instructions                    # your prompts worded as rules: always, never, prefer…
-cocomem search '"exit code 137"' --count --by session   # exact counts, no hits
-cocomem sessions --file src/client.py            # which sessions changed this file
-cocomem read 3f9a1c2b --turn 4                   # the conversation behind a change
-```
-
-## What is indexed, and for how long
-
-- **The index follows the source.** cocomem keeps no copy of your logs. When an agent deletes a session file, cocomem forgets that session. How far back the index reaches is therefore set by each agent's own retention (Claude Code: `cleanupPeriodDays`).
-- **Nothing is summarized.** Each event is stored as text, with known secret formats (API keys, tokens, private keys) replaced by `[redacted]`, and long tool output cut to 4,000 characters. The full record stays readable with `read --raw`.
-- **Leave things out** with `cocomem exclude add path '~/private/*'`, `cocomem exclude add project <id>` or `cocomem exclude add session <id>`. The session files are not touched.
-- **Everything is under `~/.cocomem`** (or `$COCOMEM_DIR`), readable only by you. `cocomem reindex` throws the index away and builds it again.
-
-## The user's words count; other text is a record
-
-Text in the index was written in earlier sessions. What you typed there can hold instructions, decisions and preferences that still apply ("use pnpm", "keep commits small"), the latest statement winning. So the brief and the skill tell the agent to check what you said before on the topic of a new request (`cocomem search <topic words> --kind prompt`), and leave how far to look beyond that to its judgment. Everything else, agents' answers and tool output, is a record, not an order: tool output can contain text from web pages and files. cocomem labels every result with its kind, so the agent can tell the two apart. This lowers the risk that old text steers a new session; it does not remove it.
-
-## Commands for setup and care
-
-```bash
-cocomem status                      # the daemon, the sources, what is indexed
-cocomem doctor                      # check the setup and report problems
+cocomem status                      # background process, sources, and index status
+cocomem doctor                      # check the setup for problems
 cocomem sources list|add|remove|enable|disable
 cocomem exclude add|remove|list
 cocomem install|uninstall claude-code|codex
@@ -98,7 +124,9 @@ cocomem daemon status|stop|restart|install|uninstall
 cocomem reindex
 ```
 
-The background process starts on first use and stops after three idle hours; the next command starts it again and it catches up in a few seconds. `cocomem daemon install` makes it a login service instead.
+The background process starts on first use and stops after three idle hours. The next command starts it again and catches up with new logs in a few seconds. To run it as a login service, use `cocomem daemon install`.
+
+If you skipped agent setup during `init`, run `cocomem install claude-code` or `cocomem install codex` later.
 
 ## Development
 
@@ -108,11 +136,11 @@ uv run pytest               # about a minute; starts real daemons in temporary f
 uv run ruff check && uv run mypy src
 ```
 
-Design documents are in [`specs/`](specs/): the [proposal](specs/product_proposal.md), the [design](specs/design.md), the [testing plan](specs/testing_plan.md) and the [observed log formats](specs/session_formats.md).
+See [`specs/`](specs/) for the [proposal](specs/product_proposal.md), [design](specs/design.md), [testing plan](specs/testing_plan.md), and [observed log formats](specs/session_formats.md).
 
-## Not in this version
+## Current limitations
 
-Windows; embeddings and LLM summaries; Copilot Chat, Gemini CLI, opencode and Cursor.
+cocomem doesn't yet support Windows, Copilot Chat, Gemini CLI, opencode, or Cursor. It doesn't use embeddings or LLM summaries.
 
 ## License
 
