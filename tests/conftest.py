@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from cocomem import telemetry
 from cocomem.paths import ENV_DIR, Paths, get_paths
+
+# A test run is not usage: CocoIndex, imported by the tests and by every daemon they start,
+# sends no usage event. No test module is imported yet, so neither is cocoindex.
+os.environ[telemetry.ENV_DISABLE] = "1"
 
 
 @pytest.fixture

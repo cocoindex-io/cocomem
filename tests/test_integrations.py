@@ -124,6 +124,38 @@ def test_install_codex_is_reversible(tmp_path: Path) -> None:
     assert not codex.is_installed(home)
 
 
+def test_codex_passes_the_usage_event_settings_to_the_mcp_server(tmp_path: Path) -> None:
+    # Codex starts an MCP server with only a few variables of its own, and the server may
+    # start the daemon: without these names a user's opt-out would not reach it.
+    home = tmp_path / ".codex"
+    codex.install(home)
+    entry = tomllib.loads((home / "config.toml").read_text())["mcp_servers"]["cocomem"]
+    assert entry == {
+        "command": "cocomem",
+        "args": ["mcp"],
+        "env_vars": ["COCOINDEX_DISABLE_USAGE_TRACKING", "COCOINDEX_APPLICATION_FOR_TRACKING"],
+    }
+
+
+def test_install_codex_updates_the_block_of_an_earlier_version(tmp_path: Path) -> None:
+    home = tmp_path / ".codex"
+    home.mkdir()
+    (home / "AGENTS.md").write_text(codex._MD_BLOCK)
+    earlier = codex._EARLIER_TOML_BLOCKS[0]
+    (home / "config.toml").write_text('model = "x"\n\n' + earlier + '\n[other]\nkey = "y"\n')
+
+    assert codex.install(home) == [f"updated the MCP server in {home / 'config.toml'}"]
+    config = (home / "config.toml").read_text()
+    assert config == 'model = "x"\n\n' + codex._TOML_BLOCK + '\n[other]\nkey = "y"\n'
+    assert codex.install(home) == []
+
+    # A block the user changed is theirs.
+    edited = earlier.replace('args = ["mcp"]', 'args = ["mcp"]\ncwd = "/tmp"')
+    (home / "config.toml").write_text(edited)
+    assert codex.install(home) == []
+    assert (home / "config.toml").read_text() == edited
+
+
 def test_install_codex_into_empty_home(tmp_path: Path) -> None:
     home = tmp_path / ".codex"
     codex.install(home)

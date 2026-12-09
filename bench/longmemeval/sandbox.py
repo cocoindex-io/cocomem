@@ -139,6 +139,7 @@ class Sandbox:
             ]  # fmt: skip
             path = f"{COCOMEM_BIN_IN_SANDBOX}:{path}"
             env["COCOMEM_DIR"] = SANDBOX_COCOMEM_DIR
+            env["COCOINDEX_DISABLE_USAGE_TRACKING"] = "1"  # a benchmark run is not usage
             if not self.cocomem_daemon:
                 # Read the index as it is: no daemon, nothing changes during the run.
                 env["COCOMEM_NO_DAEMON"] = "1"

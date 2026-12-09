@@ -2,7 +2,7 @@
 
 Search the session history of your coding agents.
 
-cocomem indexes the session logs that Claude Code and Codex already write, keeps the index current while sessions run, and lets an agent search, read and query that history. It runs on your machine, uses no model, and makes no network call. It is built on [CocoIndex](https://github.com/cocoindex-io/cocoindex).
+cocomem indexes the session logs that Claude Code and Codex already write, keeps the index current while sessions run, and lets an agent search, read and query that history. It runs on your machine and uses no model. It is built on [CocoIndex](https://github.com/cocoindex-io/cocoindex). Your sessions and the index never leave your machine; the only network traffic is a few anonymous usage events that CocoIndex sends, which you can turn off (see [Usage events](#usage-events)).
 
 The agent never has to "save a memory". The log is the memory; cocomem makes it cheap to search.
 
@@ -55,6 +55,22 @@ cocomem read 3f9a1c2b --turn 4                   # the conversation behind a cha
 - **Nothing is summarized.** Each event is stored as text, with known secret formats (API keys, tokens, private keys) replaced by `[redacted]`, and long tool output cut to 4,000 characters. The full record stays readable with `read --raw`.
 - **Leave things out** with `cocomem exclude add path '~/private/*'`, `cocomem exclude add project <id>` or `cocomem exclude add session <id>`. The session files are not touched.
 - **Everything is under `~/.cocomem`** (or `$COCOMEM_DIR`), readable only by you. `cocomem reindex` throws the index away and builds it again.
+
+## Usage events
+
+cocomem sends nothing of its own. CocoIndex, which it is built on, sends anonymous usage events through [Scarf](https://about.scarf.sh/) from its release builds, which are what PyPI has: a few each time the cocomem daemon starts (`init`, `app_create`, `app_update`). An event carries its name, the platform (such as `aarch64-macos`), the Python version and the tag `cocomem`; the address it is sent to names the CocoIndex package and its version. No session text, path, project name or machine identifier is sent. Scarf sees the request's IP address, as any web server does. CocoIndex's [telemetry page](https://cocoindex.io/docs/about/telemetry/) has the details.
+
+To turn the events off, set `COCOINDEX_DISABLE_USAGE_TRACKING` to any value other than empty or `0`, then restart the daemon:
+
+```bash
+export COCOINDEX_DISABLE_USAGE_TRACKING=1   # in your shell profile, such as ~/.zshrc
+cocomem daemon restart
+```
+
+The daemon takes the variable from the program that starts it, which is whichever cocomem command or agent needs it first. So set it where every program you start gets it, such as your shell profile, not in one terminal. Two cases differ:
+
+- **A login service** (`cocomem daemon install`) gets the variable from the shell that installs it. After you set it, run `cocomem daemon install` again instead of `cocomem daemon restart`.
+- **Codex** gives an MCP server only a few of its variables. The entry that `cocomem install codex` writes passes this one on. An entry written by cocomem 0.1.2 or earlier does not: run `cocomem install codex` again, and it updates the entry.
 
 ## The user's words count; other text is a record
 
