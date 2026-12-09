@@ -7,16 +7,33 @@ import tomllib
 from pathlib import Path
 from typing import Literal
 
+from cocomem import telemetry
 from cocomem.integrations._files import IntegrationError, read_text, write_text
 
 _TOML_START = "# >>> cocomem >>>"
 _TOML_END = "# <<< cocomem <<<"
+_ENV_VARS = ", ".join(f'"{name}"' for name in telemetry.PASSED_ON)
+# Codex starts an MCP server with only a few of its variables (HOME, PATH and the like) and
+# the ones named in `env_vars`. cocomem's server may start the daemon, so it names CocoIndex's
+# usage-event variables: without them, a user's opt-out would not reach that daemon.
 _TOML_BLOCK = f"""{_TOML_START}
 [mcp_servers.cocomem]
 command = "cocomem"
 args = ["mcp"]
+# CocoIndex's usage-event opt-out and tag, for the cocomem daemon this server may start
+env_vars = [{_ENV_VARS}]
 {_TOML_END}
 """
+# What earlier versions wrote. Install replaces such a block with the one above; a block
+# the user changed is left as it is.
+_EARLIER_TOML_BLOCKS = (
+    f"""{_TOML_START}
+[mcp_servers.cocomem]
+command = "cocomem"
+args = ["mcp"]
+{_TOML_END}
+""",
+)
 
 _MD_START = "<!-- cocomem:start -->"
 _MD_END = "<!-- cocomem:end -->"
@@ -60,11 +77,17 @@ def _with_block(text: str, block: str) -> str:
     return text + "\n" + block if text else block
 
 
-def _without_block(text: str, start: str, end: str) -> str:
+def _block_span(text: str, start: str, end: str) -> tuple[int, int]:
+    """Where the block is: from its start marker to its end marker and the newline after."""
     a = text.index(start)
     b = text.index(end, a) + len(end)
     if text[b : b + 1] == "\n":
         b += 1
+    return a, b
+
+
+def _without_block(text: str, start: str, end: str) -> str:
+    a, b = _block_span(text, start, end)
     head = text[:a]
     return head.removesuffix("\n") + text[b:]
 
@@ -92,7 +115,11 @@ def _install_config(path: Path) -> str | None:
     state = _markers(text, _TOML_START, _TOML_END)
     if _has_server(_parse_toml(path, text)):
         if state == "block":
-            return None
+            a, b = _block_span(text, _TOML_START, _TOML_END)
+            if text[a:b].rstrip("\n") not in (x.rstrip("\n") for x in _EARLIER_TOML_BLOCKS):
+                return None  # the current block, or one the user changed
+            write_text(path, text[:a] + _TOML_BLOCK + text[b:])
+            return f"updated the MCP server in {path}"
         # The user's own entry, or cocomem's block after an edit: both work as they are.
         return f"{path} already has an mcp_servers.cocomem entry; left as it is"
     # No entry. What is left of an earlier block goes first, so that there is one block.

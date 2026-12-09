@@ -4,7 +4,7 @@ Requirement: [product_proposal.md](product_proposal.md). This design covers phas
 
 ## Goal
 
-cocomem v1 indexes the session logs of Claude Code and Codex into one local SQLite database, keeps it current while sessions run, and lets an agent search, read, and query that history through a CLI and an MCP server. It uses no model and makes no network call. A background daemon is the only writer; readers open the database directly.
+cocomem v1 indexes the session logs of Claude Code and Codex into one local SQLite database, keeps it current while sessions run, and lets an agent search, read, and query that history through a CLI and an MCP server. It uses no model and makes no network call of its own; CocoIndex, in the daemon, sends a few anonymous usage events unless the user turns them off (section 7, "CocoIndex's usage events"). A background daemon is the only writer; readers open the database directly.
 
 ### In scope
 
@@ -53,7 +53,8 @@ Python 3.11 or later. Package `cocomem`, command `cocomem`, built with `hatchlin
 
 ```
 src/cocomem/
-  __init__.py          version
+  __init__.py          version; tags CocoIndex's usage events as cocomem's
+  telemetry.py         names of CocoIndex's usage-event variables
   cli.py               Typer app; every command
   paths.py             COCOMEM_DIR and the file names in section 1
   settings.py          Settings types, load, save
@@ -570,6 +571,12 @@ Catch-up after an idle stop is cheap: a run over 1,098 unchanged files took 0.4 
 
 The systemd unit restarts the daemon 5 s after an exit and stops trying after 10 failures in 5 minutes. On macOS, a reinstall waits until the old service is gone before it loads the new one, and a failed load leaves the earlier plist in place.
 
+**CocoIndex's usage events.** CocoIndex sends anonymous usage events from its release builds, and reads two variables once, at `import cocoindex`: `COCOINDEX_DISABLE_USAGE_TRACKING` (any value but empty or `0` turns the events off) and `COCOINDEX_APPLICATION_FOR_TRACKING` (a tag sent with each event). Only the daemon imports CocoIndex. `cocomem/__init__.py` sets the tag to `cocomem` unless it is set already, and every cocomem process imports that package before anything else of cocomem. A daemon must also get the user's opt-out, from whatever starts it:
+
+- A client starts the daemon with its own environment, so the daemon has what the command or agent that started it has.
+- The login service gets the environment of the process that installed it: `COCOMEM_DIR`, `PATH`, and the two CocoIndex variables when they are set. After a change, run `cocomem daemon install` again.
+- Codex starts an MCP server with only a few variables, and the server may start the daemon. The `mcp_servers.cocomem` entry names the two variables in `env_vars`, so Codex passes them on.
+
 `cocomem daemon stop` on a supervised daemon does not stop it, because the service would start it again. It prints that the daemon runs as a login service, and names `cocomem daemon restart` and `cocomem daemon uninstall`. `cocomem daemon restart` works in both modes.
 
 **Logging.** `daemon.log`, appended, rotated at start when larger than 5 MB (one old file kept).
@@ -772,7 +779,7 @@ Loading the settings fails with a clear message, which names the key, when: one 
 **install.**
 
 - `cocomem install claude-code [--profile DIR]...` writes `skills/cocomem/SKILL.md` under each chosen profile directory, and adds two hooks to that profile's `settings.json`: `SessionStart` runs `cocomem brief --hook`, and `PostCompact` runs `cocomem hook post-compact`, which prints one line that says the earlier turns of this session can be read with `cocomem read`. It parses `settings.json` first and writes nothing if the file is not valid JSON. It keeps the hooks that are already there, and is safe to run twice. It records what it created (the file, the `hooks` key, each event list) in `skills/cocomem/install.json`.
-- `cocomem install codex` adds an `mcp_servers.cocomem` entry to `~/.codex/config.toml`, and a short section to `~/.codex/AGENTS.md` between marker comments.
+- `cocomem install codex` adds an `mcp_servers.cocomem` entry to `~/.codex/config.toml`, and a short section to `~/.codex/AGENTS.md` between marker comments. The entry passes CocoIndex's usage-event variables on (`env_vars`). An entry that an earlier version wrote, unchanged, is replaced by the current one; an entry the user changed is left as it is.
 - `cocomem uninstall <agent>` removes exactly what `install` added: its own hooks and blocks, and a file, key or list only if install created it and it is empty again. It never deletes a file that was there before.
 - Every write to an agent's configuration file goes to a temporary file that then replaces the original. For Codex, the result must parse as TOML before it replaces `config.toml`.
 - Hook commands exit with status 0 and print nothing when cocomem is not set up or fails, so a broken install never blocks an agent session.

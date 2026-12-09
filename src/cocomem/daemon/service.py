@@ -14,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 
+from cocomem import telemetry
 from cocomem.paths import ENV_DIR, Paths
 from cocomem.settings import SettingsError, load_settings, save_settings
 
@@ -76,7 +77,12 @@ def service_command() -> list[str]:
 
 
 def service_environment() -> dict[str, str]:
-    """The environment the service passes on: where the state is, and where programs are."""
+    """The environment the service passes on: where the state is, where programs are, and
+    CocoIndex's usage-event settings.
+
+    A login service does not get the user's shell environment, so it is given what the
+    installing process has.
+    """
     env: dict[str, str] = {}
     home = os.environ.get(ENV_DIR)
     if home:
@@ -84,6 +90,10 @@ def service_environment() -> dict[str, str]:
     path = os.environ.get("PATH")
     if path:
         env["PATH"] = path  # a login service starts with a short PATH, without git
+    for name in telemetry.PASSED_ON:
+        value = os.environ.get(name)
+        if value:
+            env[name] = value
     return env
 
 

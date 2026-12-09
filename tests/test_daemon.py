@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from cocomem import __version__, schema
+from cocomem import __version__, schema, telemetry
 from cocomem import paths as paths_module
 from cocomem.daemon import client, files, protocol, server, service
 from cocomem.paths import ENV_DIR, Paths, PermissionsError, get_paths
@@ -1396,6 +1396,8 @@ def test_systemd_unit_text() -> None:
 
 def test_service_environment(monkeypatch: pytest.MonkeyPatch, daemon_env: Paths) -> None:
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.delenv(telemetry.ENV_DISABLE, raising=False)
+    monkeypatch.delenv(telemetry.ENV_APPLICATION, raising=False)
     assert service.service_environment() == {
         "COCOMEM_DIR": str(daemon_env.home),
         "PATH": "/usr/bin:/bin",
@@ -1403,6 +1405,38 @@ def test_service_environment(monkeypatch: pytest.MonkeyPatch, daemon_env: Paths)
     monkeypatch.delenv(ENV_DIR)
     assert service.service_environment() == {"PATH": "/usr/bin:/bin"}
     assert service.service_command() == [sys.executable, "-m", "cocomem", "run-daemon"]
+
+    # A login service does not get the user's shell environment: the opt-out from
+    # CocoIndex's usage events, and a tag the user chose, reach its daemon this way.
+    monkeypatch.setenv(telemetry.ENV_DISABLE, "1")
+    monkeypatch.setenv(telemetry.ENV_APPLICATION, "my-tag")
+    assert service.service_environment() == {
+        "PATH": "/usr/bin:/bin",
+        "COCOINDEX_DISABLE_USAGE_TRACKING": "1",
+        "COCOINDEX_APPLICATION_FOR_TRACKING": "my-tag",
+    }
+    monkeypatch.setenv(telemetry.ENV_DISABLE, "")  # empty is not set, for CocoIndex too
+    assert telemetry.ENV_DISABLE not in service.service_environment()
+
+
+def test_a_daemon_the_client_starts_gets_the_callers_usage_event_settings(
+    cocomem_home: Paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The client starts the daemon with its own environment, so a user's opt-out reaches
+    # it from whichever command or agent starts it.
+    out = tmp_path / "environ.json"
+    dump = f"import json, os; open({str(out)!r}, 'w').write(json.dumps(dict(os.environ)))"
+    monkeypatch.setenv(client.ENV_TEST_DAEMON_CMD, json.dumps([sys.executable, "-c", dump]))
+    monkeypatch.setenv(telemetry.ENV_DISABLE, "1")
+    monkeypatch.setenv(telemetry.ENV_APPLICATION, "my-tag")
+    try:
+        child = client._spawn(cocomem_home, client._state_for(cocomem_home))
+        assert child.wait(timeout=30) == 0
+    finally:
+        client._states.pop(cocomem_home.home, None)
+    environ = json.loads(out.read_text())
+    assert environ["COCOINDEX_DISABLE_USAGE_TRACKING"] == "1"
+    assert environ["COCOINDEX_APPLICATION_FOR_TRACKING"] == "my-tag"
 
 
 class FakeServiceManager:
