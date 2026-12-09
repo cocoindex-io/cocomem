@@ -1,10 +1,9 @@
 # cocomem
 
-Search the session history of your coding agents.
+Search the session history of your coding agents. The agent never has to "save a memory". The log is the memory; cocomem makes it cheap to search.
 
 cocomem indexes the session logs that Claude Code and Codex already write, keeps the index current while sessions run, and lets an agent search, read and query that history. It runs on your machine and uses no model. It is built on [CocoIndex](https://github.com/cocoindex-io/cocoindex). Your sessions and the index never leave your machine; the only network traffic is a few anonymous usage events that CocoIndex sends, which you can turn off (see [Usage events](#usage-events)).
 
-The agent never has to "save a memory". The log is the memory; cocomem makes it cheap to search.
 
 ## Install and set up
 
