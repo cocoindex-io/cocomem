@@ -1,6 +1,6 @@
 # Session file formats
 
-Reference for the adapters in [design.md](design.md), section 4. It records the structure of real session logs: field names and value types only, taken from samples written by Claude Code and Codex in late 2026, and by Gemini CLI, opencode, Cursor and VS Code in 2026 (each section says what it was checked against). It contains no session content. None of these formats is documented by its vendor, so treat this as observed, not guaranteed. Adapters must ignore fields and record types they do not know.
+Reference for the adapters in [design.md](design.md), section 4. It records the structure of real session logs: field names and value types only, taken from samples written by Claude Code and Codex in late 2026, and by Gemini CLI, opencode and Cursor in 2026 (each section says what it was checked against). It contains no session content. None of these formats is documented by its vendor, so treat this as observed, not guaranteed. Adapters must ignore fields and record types they do not know.
 
 ## Claude Code
 
@@ -288,47 +288,3 @@ Paths may be relative to the workspace. No MCP tool call was in the sample; coco
 **Changes.** A chat's version is the length and `lastUpdatedAt` of its record and the number of its bubble keys, counted from the key index without reading the bubbles. Listing the sample took about 60 ms.
 
 **Other stores.** The Cursor CLI (`~/.cursor/chats/*/*/store.db`) and `~/.cursor/projects/*/agent-transcripts/` were absent or empty in the sample and are not read.
-
-## GitHub Copilot Chat (VS Code)
-
-**Location.** A VS Code user folder: `~/Library/Application Support/Code/User` on macOS, `$XDG_CONFIG_HOME/Code/User` on Linux, `%APPDATA%\Code\User` on Windows (`Code - Insiders` for Insiders). Sessions of a window with a folder or workspace: `workspaceStorage/<hash>/chatSessions/<session-uuid>.jsonl`. Sessions of a window with no folder: `globalStorage/emptyWindowChatSessions/<session-uuid>.jsonl`. Older versions wrote `<session-uuid>.json` in the same folders. `workspaceStorage/<hash>/workspace.json` is `{folder: <file URI>}` or `{workspace: <file URI of a .code-workspace file>}`. The `.code-workspace` file has `folders: [{path} | {uri}]`, where `path` is relative to the file. On the machine that was checked, 14 of 98 session ids appear in two `workspaceStorage` folders.
-
-**Framing of `.jsonl`.** A mutation log of one JSON object, the session state. One entry per line, `{kind, k?, v?, i?}`:
-
-| `kind` | Meaning |
-|---|---|
-| `0` | The whole state in `v`. Only the first line |
-| `1` | Set the value at the path `k` (strings and array indexes) to `v` |
-| `2` | Push the items of the array `v`, if any, onto the array at `k`. When `i` is given, cut the array to `i` items first |
-| `3` | Delete the value at `k` |
-
-VS Code writes whole lines. A string longer than about 1M characters is replaced by a marker that starts with `[VS Code: value truncated for persistence`. cocomem replays the log, then writes line 0 as the state without `requests` and line `n` as request `n - 1`. A `.json` file is the same state as one document.
-
-**Session state.** `version` (3), `sessionId`, `creationDate` (epoch ms), `customTitle?`, `initialLocation` (`panel`, ...), `responderUsername`, `requesterUsername?` (older), `requests: [request]`, `pendingRequests`, `inputState: {inputText, attachments, mode: {id, kind}, selectedModel: {identifier, metadata}, selections, ...}` (the unsent input), `hasPendingEdits`, `workingDirectory?` (a URI string), `repoData?`, `sessionCostInfo?`.
-
-**Request.** `requestId`, `timestamp` (epoch ms), `message: {text, parts}`, `variableData: {variables: [entry]}`, `modelId` (such as `copilot/gpt-4.1`), `modeInfo?`, `agent?`, `isSystemInitiated?` (true: the editor sent the text, not the user), `response: [part]`, `responseId?`, `result?: {errorDetails?, metadata?, timings?}`, `modelState?: {value, completedAt?}`, `followups`, `contentReferences`, `codeCitations`, `editedFileEvents?: [{uri, eventKind}]`, token counts, `elapsedMs`, `origin?`. `variableData.variables` entries have `kind`. `promptText` (`value`: instruction text that the editor attached) and `promptFile` (`value`: the URI of a prompt or instructions file) are harness text. `file`, `image`, `symbol`, `paste` and the others are context the user attached.
-
-**Response parts.** A part with no `kind` is a markdown string `{value, isTrusted, supportThemeIcons?, ...}`. A streamed answer is several of them in a row. Other parts have `kind`:
-
-| `kind` | Use in cocomem |
-|---|---|
-| `markdownContent` `{content: {value}}` | Answer |
-| `thinking` `{value: str \| [str], id?, metadata?}` | Thinking |
-| `toolInvocationSerialized` | A tool call, and its result. See below |
-| `textEditGroup`, `notebookEditGroup` `{uri, edits: [[TextEdit]], done?, state?}` | A `file_change` of the file at `uri` |
-| `autoModeResolution`, `clearToPreviousToolInvocation`, `codeblockUri`, `command`, `confirmation`, `disabledClaudeHooks`, `elicitationSerialized`, `extensions`, `externalEdit`, `hook`, `info`, `inlineReference`, `markdownVuln`, `mcpServersStarting`, `multiDiffData`, `planReview`, `progressMessage`, `progressTaskSerialized`, `pullRequest`, `questionCarousel`, `systemNotification`, `treeData`, `undoStop`, `warning`, `workspaceEdit` | Known, not used |
-
-Any other `kind` makes the request an unknown record.
-
-**Tool invocation.** `toolId`, `toolCallId`, `invocationMessage` and `pastTenseMessage` (string or markdown string), `isConfirmed`, `isComplete`, `source: {type: internal | extension | mcp | user | external | agent-host-mcp, label, serverLabel?}`, `toolSpecificData?`, `resultDetails?`, `resultError?`, `startedAt?` and `completedAt?` (epoch ms), `generatedTitle?`, `subAgentInvocationId?`, `presentation`. The tool input is kept only in some forms:
-
-- `toolSpecificData.kind == "terminal"`: `commandLine: {original, userEdited?, toolEdited?}`, `cwd?`, `terminalCommandOutput?: {text, truncated?, lineCount?}`, `terminalCommandState?: {exitCode?, duration?}`. The command that ran is `toolEdited`, else `userEdited`, else `original`.
-- `toolSpecificData.kind == "input"`: `rawInput`, the input the user confirmed.
-- `resultDetails: {input: <JSON string>, output: [{type: "embed", value, isText?} | {type: "ref", uri}], isError?}`: MCP and extension tools.
-- `resultDetails: [URI | {uri, range}]`: the files a tool used, such as the files it read.
-
-Other `toolSpecificData` kinds: `extensions`, `pullRequest`, `todoList`, `subagent`, `simpleToolInvocation {input, output}`, `search`, `resources {values}`, and a few more.
-
-**Tool ids.** Copilot's tools have two names, the one the model sees and the id of the tool. `toolId` is the id, such as `copilot_readFile`, `copilot_createFile`, `copilot_replaceString`, `copilot_multiReplaceString` (`replacements: [{filePath, ...}]`), `copilot_insertEdit`, `copilot_applyPatch` (`input`: a patch with `*** Add|Update|Delete File: <path>` lines) and `copilot_editNotebook`. VS Code's own terminal tool is `run_in_terminal`. MCP tools are `mcp_<server>_<tool>`, where `<server>` is the server's name in lower case, with every run of characters other than `[a-z0-9_.-]` replaced by `_`. cocomem names them `mcp__<server>__<tool>`.
-
-**URIs.** A serialized URI is `{$mid, scheme, path, fsPath?, external?, authority?, query?, fragment?}`. A string URI is `file:///...`. Only the `file` and `vscode-remote` schemes give a path.

@@ -37,7 +37,7 @@ class _Reader(Protocol):
 
         ``path`` is the absolute path the bytes came from, when known. Only an adapter
         whose log leaves something out reads a side file next to it (the project folder
-        a Gemini CLI or VS Code folder stands for); it must parse without one.
+        a Gemini CLI folder stands for); it must parse without one.
         """
         ...
 

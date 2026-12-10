@@ -9,7 +9,6 @@ from typing import Protocol
 from cocomem.integrations import (
     claude_code,
     codex,
-    copilot_chat,
     cursor,
     gemini_cli,
     opencode,
@@ -38,15 +37,13 @@ AGENTS: dict[str, _Integration] = {
     "gemini-cli": gemini_cli,
     "opencode": opencode,
     "cursor": cursor,
-    "copilot-chat": copilot_chat,
 }
 
 
 @dataclass(frozen=True)
 class Target:
     """Where one agent reads its configuration: a Claude Code profile, the Codex home, the
-    Gemini CLI home, the opencode configuration folder, the Cursor home, or a VS Code user
-    folder."""
+    Gemini CLI home, the opencode configuration folder, or the Cursor home."""
 
     agent: str
     folder: Path

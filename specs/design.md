@@ -4,12 +4,12 @@ Requirement: [product_proposal.md](product_proposal.md). This design covers phas
 
 ## Goal
 
-cocomem v1 indexes the session logs of Claude Code, Codex, Gemini CLI, opencode, Cursor and GitHub Copilot Chat (VS Code) into one local SQLite database, keeps it current while sessions run, and lets an agent search, read, and query that history through a CLI and an MCP server. It uses no model and makes no network call of its own; CocoIndex, in the daemon, sends a few anonymous usage events unless the user turns them off (section 7, "CocoIndex's usage events"). A background daemon is the only writer; readers open the database directly.
+cocomem v1 indexes the session logs of Claude Code, Codex, Gemini CLI, opencode and Cursor into one local SQLite database, keeps it current while sessions run, and lets an agent search, read, and query that history through a CLI and an MCP server. It uses no model and makes no network call of its own; CocoIndex, in the daemon, sends a few anonymous usage events unless the user turns them off (section 7, "CocoIndex's usage events"). A background daemon is the only writer; readers open the database directly.
 
 ### In scope
 
 - Adapters for Claude Code (`.jsonl`, with subagent transcripts) and Codex (`.jsonl` and `.jsonl.zst`).
-- Adapters for Gemini CLI (`.json` and `.jsonl` session files), GitHub Copilot Chat in VS Code (`chatSessions` files), and two agents that keep their sessions in a SQLite database: opencode (`opencode.db`) and Cursor (`state.vscdb`).
+- Adapters for Gemini CLI (`.json` and `.jsonl` session files), and two agents that keep their sessions in a SQLite database: opencode (`opencode.db`) and Cursor (`state.vscdb`).
 - Tables: `sessions`, `events` with a full-text index, `turns`, `file_touches`, `commands`, `links`.
 - Commands: `init`, `search`, `read`, `sessions`, `query`, `describe`, `brief`, `status`, `doctor`, `sources`, `exclude`, `reindex`, `install`, `uninstall`, `mcp`, `daemon status|stop|restart|install|uninstall`.
 - The daemon, with live watching.
@@ -18,7 +18,7 @@ cocomem v1 indexes the session logs of Claude Code, Codex, Gemini CLI, opencode,
 ### Out of scope for v1
 
 - Embeddings and LLM summaries (levels 1 and 2 of the proposal).
-- Legacy Codex `.json` files, the Copilot CLI (`~/.copilot/session-state`), the Cursor CLI, and Cursor's `agent-transcripts` folders.
+- Legacy Codex `.json` files, GitHub Copilot (Copilot Chat in VS Code and the Copilot CLI), the Cursor CLI, and Cursor's `agent-transcripts` folders.
 - Windows. v1 supports macOS and Linux.
 - Segments (proposal section 7, item 3). One component per file is fast enough.
 
@@ -67,7 +67,6 @@ src/cocomem/
     claude_code.py
     codex.py
     gemini_cli.py
-    copilot_chat.py
     opencode.py        a DatabaseAdapter
     cursor.py          a DatabaseAdapter
   normalize.py         caps, redaction, echo removal, turn building, file/command/link extraction
@@ -93,7 +92,6 @@ src/cocomem/
     gemini_cli.py      MCP entry and GEMINI.md snippet
     opencode.py        MCP entry and an instructions file
     cursor.py          MCP entry and the skill
-    copilot_chat.py    MCP entry and an instructions file
     skill/SKILL.md
 ```
 
@@ -129,7 +127,7 @@ Times are ISO 8601 strings in UTC, so they compare as strings; a time that the l
 CREATE TABLE sessions (
   source            TEXT NOT NULL,     -- source name from settings.yml
   session_id        TEXT NOT NULL,
-  agent             TEXT NOT NULL,     -- 'claude-code' | 'codex' | 'gemini-cli' | 'opencode' | 'cursor' | 'copilot-chat'
+  agent             TEXT NOT NULL,     -- 'claude-code' | 'codex' | 'gemini-cli' | 'opencode' | 'cursor'
   parent_session_id TEXT,              -- set for a subagent transcript
   agent_name        TEXT,              -- from the session's `agent-name` record, when present
   started_by        TEXT,              -- 'user' | 'agent'; NULL when the log does not say
@@ -289,7 +287,7 @@ An adapter turns one session file into a `RawSession`. It is a pure function of 
 
 ```python
 class Adapter(Protocol):
-    agent: str                                   # one of the six agents
+    agent: str                                   # one of the five agents
     def default_roots(self) -> list[Path]: ...   # used by discovery
     def path_matcher(self) -> FilePathMatcher: ... # which folders to walk and which files are sessions
     def session_id(self, rel_path: PurePath) -> str | None: ...   # None: not a session file
@@ -341,7 +339,7 @@ class RawBlock:
 3. **File touches.** From `tool_call` blocks. An adapter whose agent names its tools its own way says, on the block, what the call did: `file_ops`, the files a file tool read or changed with their operations, and `shell_command`, the command line a shell tool ran (it gives a `commands` row, as a Claude Code `Bash` call does). Without them, the Claude Code tool names decide, by tool input: `Read` → `read`; `Edit`, `MultiEdit`, `NotebookEdit` → `edit`; `Write` → `write`. `ok` comes from the paired result, so a refused or failed edit has `ok = 0`; `via` is `tool`. From `file_change` blocks (Codex): one row for each path, with `add` → `write`, `update` → `edit`, `delete` → `delete`. From shell commands: when the log reports which files a command changed (Claude Code's `bashEditDiff`), one row for each, with `via = 'shell'`, at the address of the command's tool call. When one part of that command is a git command that rewrites the working tree (checkout, pull, merge, rebase, reset, stash and the like), and every other part only reads or prints (`cd`, another git command, `echo`, `tail`, `grep` and the like) and writes no file, the rows have `via = 'git'`. A command that also runs something else keeps `via = 'shell'`, because it may have edited the files itself, and applying a patch is an edit. On the development machine's history this rule marks 125 commands and 5,400 files; 16 commands with more than 50 files each stay `shell`. Measured with a looser rule that looked only at the first program: on the development machine's history, 325 such commands account for 7,700 changed files that nobody edited. This last source is partial: a script or a redirect that rewrites a file is often not reported, and one harness (sessions run through the SDK) reported none at all. `path` is made relative to the session's checkout root when the file is under it (section 5).
 4. **Commands.** From `tool_call` blocks of the `Bash` tool: `ok` comes from the paired result's `is_error`, and is NULL when there is no result. From `command` blocks: `ok` is the opposite of `is_error`. A row has the `seq` and `block` of the block it came from.
 5. **Links.** From `link` blocks; from `https://github.com/<owner>/<repo>/pull/<n>` in the text of `tool_result` blocks; and commit hashes that `git commit` prints in them (`[<branch> <hash>]`). A link row has the `seq` of the first block that mentions it.
-6. **Echo removal.** If a tool call is to cocomem itself, the text of its paired result is replaced by `[cocomem output omitted]`. Without this, each search would copy old snippets into the log and they would be found again. A tool call is to cocomem when its tool name starts with `mcp__cocomem__`, or is one of cocomem's tools in the form another agent gives MCP tools (`mcp_cocomem_search` in Gemini CLI, Cursor and VS Code, `cocomem_search` in opencode; as a regular expression, `(?:mcp_{1,2})?cocomem(?:__|[_.:-])(search|read|sessions|query|describe|brief)` over the whole name), or when the text of its input contains a cocomem read command: the word `cocomem`, not directly after a letter, a digit, `_`, `.` or `-`, followed by white space and one of `search`, `read`, `sessions`, `query`, `brief`, `describe`. As a regular expression: `(?<![\w.-])cocomem\s+(search|read|sessions|query|brief|describe)\b`. This looks at the input text, not at a parsed command, so it matches `cocomem search x`, `cd /repo && cocomem read a:1`, `/usr/local/bin/cocomem search x`, and a command inside a quoted string of a script, such as `exec({cmd: "cocomem search x"})` in a Codex `exec` call. The whole result is dropped, even if the script printed other things too.
+6. **Echo removal.** If a tool call is to cocomem itself, the text of its paired result is replaced by `[cocomem output omitted]`. Without this, each search would copy old snippets into the log and they would be found again. A tool call is to cocomem when its tool name starts with `mcp__cocomem__`, or is one of cocomem's tools in the form another agent gives MCP tools (`mcp_cocomem_search` in Gemini CLI and Cursor, `cocomem_search` in opencode; as a regular expression, `(?:mcp_{1,2})?cocomem(?:__|[_.:-])(search|read|sessions|query|describe|brief)` over the whole name), or when the text of its input contains a cocomem read command: the word `cocomem`, not directly after a letter, a digit, `_`, `.` or `-`, followed by white space and one of `search`, `read`, `sessions`, `query`, `brief`, `describe`. As a regular expression: `(?<![\w.-])cocomem\s+(search|read|sessions|query|brief|describe)\b`. This looks at the input text, not at a parsed command, so it matches `cocomem search x`, `cd /repo && cocomem read a:1`, `/usr/local/bin/cocomem search x`, and a command inside a quoted string of a script, such as `exec({cmd: "cocomem search x"})` in a Codex `exec` call. The whole result is dropped, even if the script printed other things too.
 7. **Redaction, before caps.** `redact.py` replaces known secret formats with `[redacted]` in every text that is stored: event text, turn prompt and answer, command, title. The formats are private-key blocks, `sk-…`, `ghp_…` and other GitHub tokens, AWS access keys, `Bearer <token>`, and `<name>_KEY=` / `TOKEN=` / `SECRET=` / `PASSWORD=` assignments. A private-key block with no end marker is redacted to the end of the text. Redaction runs on the full text, so a cap cannot cut a secret in a way that hides it from the patterns. `read --raw` returns the original bytes.
 8. **Caps, after redaction.** `text` is cut to 4,000 characters for `tool_call` and `tool_result`, and to 16,000 for other kinds. `truncated` is set when text was cut. The full record stays reachable with `read --raw`, by its line number.
 
@@ -355,7 +353,6 @@ class RawBlock:
 | Claude Code subagent | `<agent id>.<parent UUID>`. Agent ids alone repeat across parents |
 | Codex | The UUID in the file name (`rollout-<time>-<uuid>`) |
 | Gemini CLI | The `sessionId` of the log. The component key is the file name without its extension, which holds only 8 characters of it: the same for both forms and both project folders of a session |
-| Copilot Chat | The id in the file name |
 | opencode | `session.id` in the database |
 | Cursor | The composer id in the database |
 
@@ -365,7 +362,7 @@ Commands accept any unique prefix of a `session_id`, as git does for commits. Ou
 
 The observed structure of every format is in [session_formats.md](session_formats.md).
 
-**Records are lines.** An event's `seq` is a line of the session's text as `Adapter.decode` gives it: JSON Lines, one record per line. Claude Code and Codex write that form. The other adapters turn what their agent writes into it: Gemini CLI's JSON document or log, and VS Code's mutation log, are replayed into one line per message or request; a database session is exported as one line for the session and one per message (and per part, for opencode). `read --raw` shows these lines, so it works the same for every agent.
+**Records are lines.** An event's `seq` is a line of the session's text as `Adapter.decode` gives it: JSON Lines, one record per line. Claude Code and Codex write that form. The other adapters turn what their agent writes into it: Gemini CLI's JSON document or log is replayed into one line per message; a database session is exported as one line for the session and one per message (and per part, for opencode). `read --raw` shows these lines, so it works the same for every agent.
 
 **Claude Code mapping.** Only records of type `user` and `assistant` produce events. `api-request*` records repeat the same content and must be skipped.
 
@@ -493,7 +490,7 @@ async def process_session(file: localfs.File, src: SourceSpec, exclude: ExcludeS
 - **The installed CocoIndex is checked at start.** The pipeline needs `declare_fts_index` on the SQLite table target and the `debounce` option of `walk_dir`. If either is missing, the start fails with a message that names it and the installed version.
 - **Cost.** A session whose file did not change is a memo hit and declares nothing. A file that grew runs again and declares all of its rows; unchanged rows cost about 16 µs each. Measured cost of one append: 0.08 s for a median session, 0.3 s for the largest.
 - **`SourceSpec` and `ExcludeSpec` are frozen dataclasses** and are arguments, so a change to either runs the affected components again. `SourceSpec` is `(name, agent, root)`.
-- **A source is one root folder of one agent, or one database.** For Claude Code it is a profile's `projects` folder. For Codex it is the Codex home, and the adapter's path matcher admits only `sessions/` and `archived_sessions/` under it. So a session that Codex compresses or archives stays inside one source. For Gemini CLI it is `<Gemini home>/tmp`; for Copilot Chat a VS Code user folder, of which only `workspaceStorage/*/chatSessions` and `globalStorage/emptyWindowChatSessions` are walked. For opencode and Cursor it is the database file.
+- **A source is one root folder of one agent, or one database.** For Claude Code it is a profile's `projects` folder. For Codex it is the Codex home, and the adapter's path matcher admits only `sessions/` and `archived_sessions/` under it. So a session that Codex compresses or archives stays inside one source. For Gemini CLI it is `<Gemini home>/tmp`. For opencode and Cursor it is the database file.
 - **A database source is polled.** opencode and Cursor keep every session in one SQLite database, which they write while they run, so no file event names a session. `DatabaseSessions` is a `LiveMapView` of its own: every second it looks at the time and size of the database and its `-wal` file; when they changed, it asks the adapter for every session and its version (`DatabaseAdapter.list_sessions`, one or two grouped queries) and passes on each session whose version changed, and a delete for each one that is gone. Once an hour it runs a full pass anyway. After a listing, the next one waits at least 20 times as long as it took, so a large database that its agent writes all the time costs at most about 5% of a core (Cursor's: 60 ms for 364 chats in a 280 MB database). A full pass runs only on a listing that worked, because it removes every session it does not see: while the database cannot be read, its sessions keep their rows. The component's value is `(database, session id, version)`, so the memo holds while the version does, and only then is the session exported (`export_session`) and parsed. The database is opened read-only, never immutable, so that what is still in the write-ahead log is seen. A database that cannot be read for a moment (locked, mid-migration) keeps the last listing; one that is gone has no sessions. `raw_path` is `<database>#<session id>`, and `read --raw` exports the session again. A version is only as good as what it reads: Cursor's is the size and update time of the chat record and the number of message keys, because reading every message body costs about a second on a 280 MB database. A change to a message that touches neither is not seen until the chat changes again.
 - **Exclusions.** `exclude.paths` are globs matched against the session's `cwd`. `exclude.projects` are project ids. `exclude.sessions` are session ids. An excluded session declares no rows, so CocoIndex removes the rows it had.
 - **A deleted session.** When the last file of a session is gone, CocoIndex removes its component and its rows. The index follows the source.
@@ -758,7 +755,6 @@ The brief starts with four lines: a title; the rule below on whose words can sti
 - Gemini CLI: `<Gemini home>/tmp`, where the home is `$GEMINI_CLI_HOME/.gemini` or `~/.gemini`.
 - opencode: `opencode.db` (and `opencode-<channel>.db`) in `$XDG_DATA_HOME/opencode`, by default `~/.local/share/opencode`, on macOS too.
 - Cursor: `<Cursor user folder>/globalStorage/state.vscdb` (`~/Library/Application Support/Cursor/User` on macOS, `~/.config/Cursor/User` on Linux).
-- Copilot Chat: the VS Code user folder (`Code/User`, and `Code - Insiders/User`) when it has chat sessions.
 
 A database source counts the sessions the adapter lists.
 
@@ -805,7 +801,6 @@ Loading the settings fails with a clear message, which names the key, when: one 
 - `cocomem install gemini-cli` adds `mcpServers.cocomem` to `settings.json` of the Gemini home, edited as text so that the user's comments stay, and the same section as Codex's `AGENTS.md` to the global context file (`GEMINI.md`, or the first name in `context.fileName`).
 - `cocomem install opencode` adds `mcp.cocomem` to the global config (`opencode.jsonc`, `opencode.json` or `config.json` in `$XDG_CONFIG_HOME/opencode`, the first that exists), writes `cocomem.md` next to it and adds that file to the config's `instructions`. It does not write the global `AGENTS.md`: opencode reads only the first global rules file it finds, so a new `AGENTS.md` would hide the user's `~/.claude/CLAUDE.md`. A config with comments is not changed; install says what to add.
 - `cocomem install cursor` adds `mcpServers.cocomem` to `~/.cursor/mcp.json` and writes the skill to `~/.cursor/skills/cocomem/SKILL.md`. Cursor keeps user rules in its settings, not in a file, so the skill is the file it reads. Cursor also reads `~/.claude/skills`, so with the Claude Code integration installed too it sees the skill twice.
-- `cocomem install copilot-chat` adds `servers.cocomem` to `mcp.json` of the VS Code user folder, and writes `prompts/cocomem.instructions.md` there with `applyTo: '**'`. A file with comments or trailing commas is not changed; install says what to add.
 - Gemini CLI, opencode and Cursor pass their environment on to an MCP server, so unlike Codex they need no list of CocoIndex's usage-event variables.
 - `cocomem uninstall <agent>` removes exactly what `install` added: its own hooks and blocks, and a file, key or list only if install created it and it is empty again. It never deletes a file that was there before.
 - Every write to an agent's configuration file goes to a temporary file that then replaces the original. For Codex, the result must parse as TOML before it replaces `config.toml`.
@@ -928,7 +923,7 @@ Install, `init`, the six read commands, how retention works, how to exclude, how
 | `src/cocomem/paths.py` | New: locations under `COCOMEM_DIR` |
 | `src/cocomem/model.py` | New: row and parse types |
 | `src/cocomem/schema.py` | New: schema registry, DDL, version, rebuild rules |
-| `src/cocomem/adapters/` | New: Claude Code, Codex, Gemini CLI, Copilot Chat, opencode and Cursor adapters |
+| `src/cocomem/adapters/` | New: Claude Code, Codex, Gemini CLI, opencode and Cursor adapters |
 | `src/cocomem/normalize.py`, `redact.py` | New: shared normalization and redaction |
 | `src/cocomem/identity.py` | New: project resolution and cache |
 | `src/cocomem/settings.py`, `discovery.py` | New: settings and source discovery |
@@ -961,5 +956,4 @@ Install, `init`, the six read commands, how retention works, how to exclude, how
 7. The `.meta.json` file next to a Claude Code subagent transcript is not read.
 8. The store keeps no byte offsets into the raw files. `read --raw` finds lines by counting them.
 9. The connector creates the tables too. An earlier version had cocomem create them, so that they existed before the pipeline started. That gained about 0.1 s, once for each rebuild, and cost a second definition of the schema.
-10. Copilot Chat is indexed from the editor's own chat sessions (`chatSessions`). VS Code's documentation of late 2026 calls that harness deprecated; the Copilot harness that replaces it reads `~/.copilot` and probably keeps its sessions as the Copilot CLI does. Neither is indexed yet, and the `chatSessions` reader has been checked against VS Code's source and synthetic files only: the sessions on the development machine held no request.
-11. Gemini CLI messages after a `$rewindTo` are dropped, as Gemini CLI drops them when it loads a session.
+10. Gemini CLI messages after a `$rewindTo` are dropped, as Gemini CLI drops them when it loads a session.

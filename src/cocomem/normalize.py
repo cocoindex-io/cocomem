@@ -65,7 +65,7 @@ _TURN_START_KINDS = (KIND_PROMPT, KIND_TASK)
 _ECHO_RE = re.compile(r"(?<![\w.-])cocomem\s+(search|read|sessions|query|brief|describe)\b")
 _ECHO_TOOL_PREFIX = "mcp__cocomem__"
 # The name a cocomem MCP tool has in the log of an agent that names MCP tools its own way:
-# `mcp_cocomem_search` (Gemini CLI, VS Code), `cocomem_search` (opencode), and the like.
+# `mcp_cocomem_search` (Gemini CLI, Cursor), `cocomem_search` (opencode), and the like.
 _ECHO_TOOL_RE = re.compile(
     r"(?:mcp_{1,2})?cocomem(?:__|[_.:-])(?:search|read|sessions|query|describe|brief)"
 )
