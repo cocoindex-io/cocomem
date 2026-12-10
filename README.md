@@ -1,11 +1,9 @@
-<!-- Image paths. Each <source srcset> stays relative, so GitHub resolves it on any branch or fork.
-     Each <img src> is absolute because PyPI drops <source> and cannot resolve relative paths; it
-     points at assets/ on cocomem's main. If the assets live elsewhere, change both. -->
+<!-- Figures are served from cocoindex-io/blobs (public/github/cocomem); the generator is in its _diagrams-src/cocomem-readme. -->
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/cover-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/cover-light.svg">
-    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/cover-light.svg" alt="After a compaction. Left: the agent alone has a summary in place of the earlier turns and cannot say why the merge queue failed. Right: with cocomem every turn is still on disk, and the agent reads the one it needs back." width="880"/>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/cover-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/cover-light.svg">
+    <img src="https://cocoindex.io/blobs/github/cocomem/cover-light.svg" alt="After a compaction. Left: the agent alone has a summary in place of the earlier turns and cannot say why the merge queue failed. Right: with cocomem every turn is still on disk, and the agent reads the one it needs back." width="880"/>
   </picture>
 </p>
 
@@ -17,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cocoindex-io/cocomem" title="Star cocomem on GitHub"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/star-btn-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/star-btn-light.svg"><img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/star-btn-light.svg" alt="Star cocomem on GitHub" height="36"/></picture></a>
+  <a href="https://github.com/cocoindex-io/cocomem" title="Star cocomem on GitHub"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/star-btn-dark.svg"><source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/star-btn-light.svg"><img src="https://cocoindex.io/blobs/github/cocomem/star-btn-light.svg" alt="Star cocomem on GitHub" height="36"/></picture></a>
 </p>
 
 <p align="center">
@@ -34,9 +32,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/stats-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/stats-light.svg">
-    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/stats-light.svg" alt="2.4 to 4.7 times more questions answered right · already on disk: Claude Code and Codex log every turn · no model: SQLite with FTS5, no vector database · local: runs on your machine" width="880"/>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/stats-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/stats-light.svg">
+    <img src="https://cocoindex.io/blobs/github/cocomem/stats-light.svg" alt="2.4 to 4.7 times more questions answered right · already on disk: Claude Code and Codex log every turn · no model: SQLite with FTS5, no vector database · local: runs on your machine" width="880"/>
   </picture>
 </p>
 
@@ -44,9 +42,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/terminal-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/terminal-light.svg">
-    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/terminal-light.svg" alt="Animated terminal: `cocomem search merge queue failed` returns three ranked hits with session addresses, kinds and ages; `cocomem read 3f9a1c2b:212` prints the records around the hit." width="880"/>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/terminal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/terminal-light.svg">
+    <img src="https://cocoindex.io/blobs/github/cocomem/terminal-light.svg" alt="Animated terminal: `cocomem search merge queue failed` returns three ranked hits with session addresses, kinds and ages; `cocomem read 3f9a1c2b:212` prints the records around the hit." width="880"/>
   </picture>
 </p>
 
@@ -56,9 +54,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/pillars-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/pillars-light.svg">
-    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/pillars-light.svg" alt="Three cards: Nothing to curate — the agent's own log is the memory; Survives compaction — the agent reads its earlier turns back; Local, no model — SQLite with FTS5, no vector DB, no cloud." width="880"/>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/pillars-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/pillars-light.svg">
+    <img src="https://cocoindex.io/blobs/github/cocomem/pillars-light.svg" alt="Three cards: Nothing to curate — the agent's own log is the memory; Survives compaction — the agent reads its earlier turns back; Local, no model — SQLite with FTS5, no vector DB, no cloud." width="880"/>
   </picture>
 </p>
 
@@ -68,9 +66,9 @@ cocomem indexes those logs on your machine, with no model and nothing for you to
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/compaction-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/compaction-light.svg">
-    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/compaction-light.svg" alt="Two timelines of turns. In the agent's context, a compaction squashes the first ten turns into a summary and keeps the last four. On disk, every turn stays in the log; a magnifier sweeps it and an arrow reads an earlier turn back into the agent." width="880"/>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/compaction-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/compaction-light.svg">
+    <img src="https://cocoindex.io/blobs/github/cocomem/compaction-light.svg" alt="Two timelines of turns. In the agent's context, a compaction squashes the first ten turns into a summary and keeps the last four. On disk, every turn stays in the log; a magnifier sweeps it and an arrow reads an earlier turn back into the agent." width="880"/>
   </picture>
 </p>
 
@@ -78,17 +76,17 @@ cocomem indexes those logs on your machine, with no model and nothing for you to
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/numbers-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/numbers-light.svg">
-    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/numbers-light.svg" alt="2.4 to 4.7 times more questions answered right. A chart of score against median cost per run for Opus 5.5 on four benchmarks: alone, with cocomem, and told where the logs are. With cocomem the score sits by the hinted agent's at half to nine tenths of its cost." width="880"/>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/numbers-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/numbers-light.svg">
+    <img src="https://cocoindex.io/blobs/github/cocomem/numbers-light.svg" alt="2.4 to 4.7 times more questions answered right. A chart of score against median cost per run for Opus 5.5 on four benchmarks: alone, with cocomem, and told where the logs are. With cocomem the score sits by the hinted agent's at half to nine tenths of its cost." width="880"/>
   </picture>
 </p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/bench-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/bench-light.svg">
-    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/bench-light.svg" alt="Bar chart for Sonnet 5.5 and Opus 5.5 on LongMemEval V1-S, V1-M, BEAM 1M and BEAM 10M: Claude Code alone scores 18 to 38 percent of the maximum; with cocomem it scores 59 to 97 percent." width="880"/>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/bench-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/bench-light.svg">
+    <img src="https://cocoindex.io/blobs/github/cocomem/bench-light.svg" alt="Bar chart for Sonnet 5.5 and Opus 5.5 on LongMemEval V1-S, V1-M, BEAM 1M and BEAM 10M: Claude Code alone scores 18 to 38 percent of the maximum; with cocomem it scores 59 to 97 percent." width="880"/>
   </picture>
 </p>
 
@@ -130,9 +128,9 @@ Then ask about earlier work in your usual prompt:
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/ask-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/ask-light.svg">
-    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/ask-light.svg" alt="In Claude Code: the question Why did we add the retry logic in src/client.py? The agent runs cocomem search retry --file src/client.py, gets three hits, and answers that the merge queue dropped the first request when e2e ran cold, citing records 3f9a1c2b:212 and 3f9a1c2b:230." width="880"/>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/ask-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/ask-light.svg">
+    <img src="https://cocoindex.io/blobs/github/cocomem/ask-light.svg" alt="In Claude Code: the question Why did we add the retry logic in src/client.py? The agent runs cocomem search retry --file src/client.py, gets three hits, and answers that the merge queue dropped the first request when e2e ran cold, citing records 3f9a1c2b:212 and 3f9a1c2b:230." width="880"/>
   </picture>
 </p>
 
@@ -142,9 +140,9 @@ The agent searches, finds the earlier session, and answers with the records it c
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/flow-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/flow-light.svg">
-    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/flow-light.svg" alt="Architecture: Claude Code and Codex session files are watched live, parsed by an adapter per agent and normalised into turns with secrets redacted, by one cocomem daemon, the only writer. It fills a SQLite store with sessions, events (FTS5), turns, file_touches, commands and links. The cocomem CLI and MCP server read it read-only for the agent." width="880"/>
+    <source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/flow-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/flow-light.svg">
+    <img src="https://cocoindex.io/blobs/github/cocomem/flow-light.svg" alt="Architecture: Claude Code and Codex session files are watched live, parsed by an adapter per agent and normalised into turns with secrets redacted, by one cocomem daemon, the only writer. It fills a SQLite store with sessions, events (FTS5), turns, file_touches, commands and links. The cocomem CLI and MCP server read it read-only for the agent." width="880"/>
   </picture>
 </p>
 
@@ -204,7 +202,7 @@ See [`specs/`](https://github.com/cocoindex-io/cocomem/tree/main/specs) for the 
 <br/>
 
 <p align="center">
-  <a href="https://github.com/cocoindex-io/cocomem" title="Star cocomem on GitHub"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/appreciate-star-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/appreciate-star-light.svg"><img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/appreciate-star-light.svg" alt="Appreciate a star if you like it: the cursor clicks the Star button for cocoindex-io/cocomem and the star fills." width="620"/></picture></a>
+  <a href="https://github.com/cocoindex-io/cocomem" title="Star cocomem on GitHub"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/appreciate-star-dark.svg"><source media="(prefers-color-scheme: light)" srcset="https://cocoindex.io/blobs/github/cocomem/appreciate-star-light.svg"><img src="https://cocoindex.io/blobs/github/cocomem/appreciate-star-light.svg" alt="Appreciate a star if you like it: the cursor clicks the Star button for cocoindex-io/cocomem and the star fills." width="620"/></picture></a>
 </p>
 
 ## Community & Support
