@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.cocoindex-io/cocomem",
+  "title": "cocomem",
+  "description": "Search and read the session history of your coding agents, from the logs already on your machine.",
+  "repository": {
+    "url": "https://github.com/cocoindex-io/cocomem",
+    "source": "github",
+    "id": "1486527822"
+  },
+  "websiteUrl": "https://github.com/cocoindex-io/cocomem",
+  "version": "0.0.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "cocomem",
+      "version": "0.0.0",
+      "runtimeHint": "uvx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Start the MCP server. It reads the index that `cocomem init` built; run that once first."
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
