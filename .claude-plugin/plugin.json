@@ -1,0 +1,48 @@
+{
+  "name": "cocomem",
+  "displayName": "cocomem",
+  "version": "0.1.3",
+  "description": "Search and read the history of past coding-agent sessions on this machine. Needs the cocomem CLI: `uv tool install cocomem` and `cocomem init`. Adds the cocomem skill, a brief at session start and a pointer after compaction.",
+  "author": {
+    "name": "CocoIndex",
+    "url": "https://cocoindex.io"
+  },
+  "homepage": "https://github.com/cocoindex-io/cocomem",
+  "repository": "https://github.com/cocoindex-io/cocomem",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "session-history",
+    "search",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "mcp",
+    "cocoindex"
+  ],
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cocomem brief --hook 2>/dev/null || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cocomem hook post-compact 2>/dev/null || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

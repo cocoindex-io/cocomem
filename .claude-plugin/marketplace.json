@@ -1,0 +1,19 @@
+{
+  "name": "cocomem",
+  "owner": {
+    "name": "CocoIndex",
+    "url": "https://cocoindex.io"
+  },
+  "metadata": {
+    "description": "cocomem: search over the session history of your coding agents"
+  },
+  "plugins": [
+    {
+      "name": "cocomem",
+      "source": "./",
+      "description": "Search and read the history of past coding-agent sessions on this machine. Needs the cocomem CLI: `uv tool install cocomem` and `cocomem init`.",
+      "category": "productivity",
+      "homepage": "https://github.com/cocoindex-io/cocomem"
+    }
+  ]
+}

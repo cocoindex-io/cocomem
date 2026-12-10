@@ -1,4 +1,5 @@
 <!-- Figures are served from cocoindex-io/blobs (public/github/cocomem); the generator is in its _diagrams-src/cocomem-readme. The logo is assets/cocomem-logo.svg, served from the same place. -->
+<!-- mcp-name: io.github.cocoindex-io/cocomem -->
 <p align="center">
   <img src="https://cocoindex.io/blobs/github/cocomem/cocomem-logo.svg" alt="cocomem: coco in a space helmet" width="140"/>
 </p>
@@ -137,6 +138,20 @@ cocomem init
 | Cursor (`cursor`) | Cursor's `globalStorage/state.vscdb` | An MCP server in `~/.cursor/mcp.json`, a skill in `~/.cursor/skills` |
 
 cocomem only reads these logs and databases. Sessions kept in a database (opencode, Cursor) are checked for changes every second. The benchmarks above were run with Claude Code.
+
+<details>
+<summary><b>Or install it as a plugin or extension</b></summary>
+<br/>
+
+These add what `cocomem install <agent>` adds, so use one or the other. The `cocomem` command itself still comes from `uv tool install cocomem`, and `cocomem init` builds the index.
+
+| Agent | Command | Adds |
+|---|---|---|
+| Claude Code | `/plugin install cocomem --marketplace cocoindex-io/cocomem` | The skill and the two hooks |
+| Codex | `codex plugin marketplace add cocoindex-io/cocomem`, then pick cocomem in the plugin directory | The MCP server and the skill |
+| Gemini CLI | `gemini extensions install https://github.com/cocoindex-io/cocomem` | The MCP server, the instructions and the skill |
+
+</details>
 
 Then ask about earlier work in your usual prompt:
 
