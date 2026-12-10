@@ -13,6 +13,8 @@
 </p>
 
 <h1 align="center">The log <em>is</em> the memory.</h1>
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-cocoindex-io-cocomem-6d1b2eaf/badge.svg)](https://www.tensorblock.co/mcp/servers/github-cocoindex-io-cocomem-6d1b2eaf)
+
 
 <p align="center">
   <b>cocomem gives Claude Code, Codex, Gemini CLI, opencode and Cursor search over their own session history, fast and reliable. 2.4 - 4.7x answers right </b><br/>
