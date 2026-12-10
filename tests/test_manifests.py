@@ -88,6 +88,10 @@ def test_glama_names_maintainers() -> None:
 DIRECTORY = ROOT / "plugins" / "cocomem"
 # Anthropic's directory lets only Verified organizations ship these in a plugin's text.
 LAUNCHERS = ("uv tool install", "pip install", "pipx", "uvx", "npx", "curl", "wget")
+# Its automated review also refuses install steps, web addresses outside the manifest's
+# ``homepage`` field, email addresses, and prose that names the README, the license or that
+# field: naming them lifts the exemption those places have for web addresses.
+POLICY_WORDS = ("install", "download", "http", "readme", "license", "homepage", "@")
 
 
 def test_directory_plugin_is_the_skill_alone() -> None:
@@ -104,7 +108,10 @@ def test_directory_plugin_is_the_skill_alone() -> None:
     assert manifest["license"] == root["license"]
     for key in ("hooks", "mcpServers", "commands", "agents", "lspServers"):
         assert key not in manifest, key
-    assert not any(word in manifest["description"] for word in LAUNCHERS)
+    assert not any(word in manifest["description"].lower() for word in POLICY_WORDS)
+    assert manifest["author"] == {"name": "CocoIndex"}
+    links = {key for key, value in manifest.items() if isinstance(value, str) and "://" in value}
+    assert links == {"homepage"}
     skill = (DIRECTORY / "skills" / "cocomem" / "SKILL.md").read_text("utf-8")
     assert skill == (ROOT / "skills" / "cocomem" / "SKILL.md").read_text("utf-8")
     assert (DIRECTORY / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
@@ -121,9 +128,10 @@ def test_directory_plugin_is_the_skill_alone() -> None:
 def test_directory_plugin_readme_and_icon() -> None:
     readme = (DIRECTORY / "README.md").read_text("utf-8")
     prose = re.sub(r"```.*?```", "", readme, flags=re.S)
-    # The directory wants at least 40 words outside code blocks and no install command.
+    # The directory wants at least 40 words outside code blocks and none of the words its
+    # automated review refuses.
     assert len(prose.split()) >= 40
-    assert not any(word in readme for word in LAUNCHERS)
+    assert not any(word in readme.lower() for word in POLICY_WORDS)
     icon = (DIRECTORY / ".claude-plugin" / "icon.png").read_bytes()
     assert icon[:8] == b"\x89PNG\r\n\x1a\n" and icon[12:16] == b"IHDR"
     width, height = struct.unpack(">II", icon[16:24])
