@@ -212,6 +212,12 @@ See [`specs/`](https://github.com/cocoindex-io/cocomem/tree/main/specs) for the 
 - Privacy: See the [telemetry](https://cocoindex.io/docs/about/telemetry/) docs for what anonymous usage data cocoindex collects and how to opt out.
 - Social: we are on [x](https://x.com/cocoindex_io).
 
+## Acknowledgement
+
+The idea comes from [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory) by Arjun Kumar at Hatchery. We like it: it makes sense, plain and simple.
+
+Whatever a specialised memory system holds was derived from the sessions in the first place. A memory store, or a dreaming pass that consolidates one, keeps some of what the sessions already contain and drops the rest. Once the model is strong enough, it can work that out from the raw sessions on its own. So give the model a database and a simple, robust materialisation of its sessions into it, and get out of the way.
+
 ## License
 
 Apache-2.0 · built with ❤️ on [CocoIndex](https://github.com/cocoindex-io/cocoindex)
