@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -82,3 +83,50 @@ def test_gemini_context_is_the_instructions() -> None:
 
 def test_glama_names_maintainers() -> None:
     assert _json("glama.json")["maintainers"]
+
+
+DIRECTORY = ROOT / "plugins" / "cocomem"
+# Anthropic's directory lets only Verified organizations ship these in a plugin's text.
+LAUNCHERS = ("uv tool install", "pip install", "pipx", "uvx", "npx", "curl", "wget")
+
+
+def test_directory_plugin_is_the_skill_alone() -> None:
+    """The copy submitted to Anthropic's directory ships the skill and nothing that runs.
+
+    Command hooks and files other than text and images are accepted there only from Verified
+    organizations, so this folder holds the skill, its manifest, the icon, a README and the
+    license, and the hooks stay with the root plugin and ``cocomem install claude-code``.
+    """
+    manifest = json.loads((DIRECTORY / ".claude-plugin" / "plugin.json").read_text("utf-8"))
+    root = _json(".claude-plugin/plugin.json")
+    assert manifest["name"] == "cocomem"
+    assert manifest["version"] == root["version"]
+    assert manifest["license"] == root["license"]
+    for key in ("hooks", "mcpServers", "commands", "agents", "lspServers"):
+        assert key not in manifest, key
+    assert not any(word in manifest["description"] for word in LAUNCHERS)
+    skill = (DIRECTORY / "skills" / "cocomem" / "SKILL.md").read_text("utf-8")
+    assert skill == (ROOT / "skills" / "cocomem" / "SKILL.md").read_text("utf-8")
+    assert (DIRECTORY / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
+    files = sorted(p.relative_to(DIRECTORY).as_posix() for p in DIRECTORY.rglob("*") if p.is_file())
+    assert files == [
+        ".claude-plugin/icon.png",
+        ".claude-plugin/plugin.json",
+        "LICENSE",
+        "README.md",
+        "skills/cocomem/SKILL.md",
+    ]
+
+
+def test_directory_plugin_readme_and_icon() -> None:
+    readme = (DIRECTORY / "README.md").read_text("utf-8")
+    prose = re.sub(r"```.*?```", "", readme, flags=re.S)
+    # The directory wants at least 40 words outside code blocks and no install command.
+    assert len(prose.split()) >= 40
+    assert not any(word in readme for word in LAUNCHERS)
+    icon = (DIRECTORY / ".claude-plugin" / "icon.png").read_bytes()
+    assert icon[:8] == b"\x89PNG\r\n\x1a\n" and icon[12:16] == b"IHDR"
+    width, height = struct.unpack(">II", icon[16:24])
+    # A square PNG, 512 to 2048 px on each side, under 2 MB.
+    assert width == height and 512 <= width <= 2048, (width, height)
+    assert len(icon) < 2 * 1024 * 1024
