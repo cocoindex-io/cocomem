@@ -144,9 +144,7 @@ def tool(
 
 @pytest.fixture(autouse=True)
 def _fresh_workspace_index(monkeypatch: pytest.MonkeyPatch) -> None:
-    index = cursor_adapter._WorkspaceIndex()
-    index.MISS_AGE_S = 0.0  # a chat a test has just added is looked up at once
-    monkeypatch.setattr(cursor_adapter, "_WORKSPACES", index)
+    monkeypatch.setattr(cursor_adapter, "_WORKSPACES", cursor_adapter._WorkspaceIndex())
 
 
 @pytest.fixture
@@ -556,31 +554,38 @@ def test_a_config_that_cannot_be_read_is_not_changed(tmp_path: Path, text: str) 
     assert not integration.is_installed(home)
 
 
-def test_a_chat_no_workspace_lists_does_not_rebuild_the_index_each_time(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_chat_a_workspace_lists_later_gets_a_new_version(
+    cursor: CursorFolder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    builds: list[Path] = []
+    adapter = CursorAdapter()
+    cursor.composer(NEW, [user(B[0], "a")])
+    first = adapter.list_sessions(cursor.db)[NEW]
+    assert parse(cursor, NEW).cwd is None  # no workspace lists it yet
 
-    def read(storage: Path) -> dict[str, str]:
-        builds.append(storage)
-        return {"listed": "/repo"}
+    reads: list[Path] = []
+    real_read = cursor_adapter._read_workspace
 
-    clock = {"now": 1000.0}
-    monkeypatch.setattr(cursor_adapter, "_read_workspaces", read)
-    monkeypatch.setattr(cursor_adapter.time, "monotonic", lambda: clock["now"])
-    index = cursor_adapter._WorkspaceIndex()
-    assert index.lookup(tmp_path, "listed") == "/repo"
-    assert index.lookup(tmp_path, "orphan") is None
-    assert len(builds) == 1  # built moments ago: a miss does not build it again
+    def counting(workspace_dir: Path, stamp: Any) -> Any:
+        reads.append(workspace_dir)
+        return real_read(workspace_dir, stamp)
 
-    clock["now"] += 10
-    assert index.lookup(tmp_path, "orphan") is None
-    assert len(builds) == 2  # a chat started since may be listed now
-    clock["now"] += 10
-    assert index.lookup(tmp_path, "orphan") is None
-    assert index.lookup(tmp_path, "listed") == "/repo"
-    assert len(builds) == 2  # still missing after a build: no build for it again
+    monkeypatch.setattr(cursor_adapter, "_read_workspace", counting)
+    cursor.workspace("w1", "/home/dev/widgets", [NEW])
+    second = adapter.list_sessions(cursor.db)[NEW]
+    assert second != first  # so the pipeline exports it again
+    assert parse(cursor, NEW).cwd == "/home/dev/widgets"
+    # A workspace whose database did not change is not read again.
+    n = len(reads)
+    assert adapter.list_sessions(cursor.db)[NEW] == second
+    assert len(reads) == n
 
-    clock["now"] += index.MAX_AGE_S + 1
-    assert index.lookup(tmp_path, "orphan") is None
-    assert len(builds) == 3  # the scheduled build
+
+def test_install_keeps_the_indentation_of_mcp_json(tmp_path: Path) -> None:
+    home = tmp_path / ".cursor"
+    home.mkdir()
+    original = json.dumps({"mcpServers": {"other": {"command": "x"}}}, indent=4) + "\n"
+    (home / "mcp.json").write_text(original)
+    integration.install(home)
+    assert '\n    "mcpServers": {' in (home / "mcp.json").read_text()
+    integration.uninstall(home)
+    assert (home / "mcp.json").read_text() == original

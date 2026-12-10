@@ -353,3 +353,27 @@ def test_the_context_file_follows_the_settings(tmp_path: Path) -> None:
     gemini_cli.uninstall(home)
     assert not (home / "AGENTS.md").exists()
     assert _settings(home) == {"context": {"fileName": ["AGENTS.md", "CONTEXT.md"]}}
+
+
+def _log(*records: dict[str, Any]) -> bytes:
+    return b"".join(json.dumps(r).encode() + b"\n" for r in records)
+
+
+HEADER = {"sessionId": "dddddddd-1111-4222-8333-444444444444", "projectHash": "f" * 64}
+MESSAGE = {"id": "m1", "type": "user", "timestamp": "2026-01-02T10:00:00.000Z", "content": "hi"}
+
+
+def test_cwd_falls_back_to_the_first_directory_of_the_header(tmp_path: Path) -> None:
+    rel = PurePath("ffff/chats/session-2026-01-02T10-00-dddddddd.jsonl")
+    path = tmp_path / rel  # no .project_root, and no projects.json lists the hash
+    data = _log({**HEADER, "directories": ["/home/dev/other", "/x"]}, MESSAGE)
+    raw = GeminiCliAdapter().parse(rel, data, path)
+    assert raw.cwd == "/home/dev/other"
+
+
+def test_the_replay_counts_what_it_skips(tmp_path: Path) -> None:
+    rel = PurePath("ffff/chats/session-2026-01-02T10-00-dddddddd.jsonl")
+    data = _log(HEADER, MESSAGE, {"$future": {"x": 1}}) + b"not json\n\n"
+    raw = GeminiCliAdapter().parse(rel, data, tmp_path / rel)
+    assert raw.n_bad_lines == 1 and raw.n_unknown_records == 1
+    assert [r.seq for r in raw.records] == [1]  # the decoded lines are what seq counts

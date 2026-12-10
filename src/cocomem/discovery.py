@@ -22,7 +22,6 @@ class Found:
     name: str  # suggested source name
     root: str  # with ~ for the home directory
     n_sessions: int
-    supported: bool = True
     note: str | None = None
 
     def source(self) -> Source:

@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any
 
@@ -108,11 +109,7 @@ class GeminiCliAdapter:
         return (legacy, hashed, str(rel_path))
 
     def decode(self, rel_path: PurePath, data: bytes) -> bytes:
-        if rel_path.name.endswith(".json"):
-            header, messages = _read_document(rel_path, data)
-        else:
-            header, messages = _replay_log(data)
-        return jsonl([header, *messages])
+        return _read(rel_path, data).text()
 
     def parse(self, rel_path: PurePath, data: bytes, path: Path | None = None) -> RawSession:
         key = self.session_id(rel_path)
@@ -120,12 +117,14 @@ class GeminiCliAdapter:
             raise ValueError(f"not a Gemini CLI session file: {rel_path}")
         subagent_parent = rel_path.parts[2] if len(rel_path.parts) == 4 else None
         raw = RawSession(session_id=key)
-        header: dict[str, Any] = {}
-        for seq, obj in iter_records(self.decode(rel_path, data), raw):
+        session = _read(rel_path, data)
+        # What the replay of a log skipped is not in the decoded text; doctor counts it.
+        raw.n_bad_lines += session.n_bad_lines
+        raw.n_unknown_records += session.n_unknown_records
+        for seq, obj in iter_records(session.text(), raw):
             if seq == 0:
-                header = obj
                 _read_header(raw, obj, key, subagent_parent)
-                raw.cwd = _project_path(rel_path, path, obj)
+                raw.cwd = _project_path(rel_path, path, obj) or _first_directory(obj)
                 continue
             typed_kind = KIND_TASK if raw.started_by == STARTED_BY_AGENT else KIND_PROMPT
             blocks, known = _message_blocks(obj, typed_kind)
@@ -135,12 +134,30 @@ class GeminiCliAdapter:
                 raw.model = _str(obj.get("model"))
             if blocks:
                 raw.records.append(RawRecord(seq=seq, ts=_str(obj.get("timestamp")), blocks=blocks))
-        if raw.cwd is None:
-            raw.cwd = _first_directory(header)
         return raw
 
 
 # --- the two forms of a session --------------------------------------------------------
+
+
+@dataclass
+class _Session:
+    """A session as Gemini CLI loads it, and what its file held that loading skips."""
+
+    header: dict[str, Any]
+    messages: list[Any]
+    n_bad_lines: int = 0  # lines of a log that are not JSON objects
+    n_unknown_records: int = 0  # records of a log of no kind Gemini CLI writes
+
+    def text(self) -> bytes:
+        """JSON Lines: the header, then one line per message."""
+        return jsonl([self.header, *self.messages])
+
+
+def _read(rel_path: PurePath, data: bytes) -> _Session:
+    if rel_path.name.endswith(".json"):
+        return _Session(*_read_document(rel_path, data))
+    return _replay_log(data)
 
 
 def _read_document(rel_path: PurePath, data: bytes) -> tuple[dict[str, Any], list[Any]]:
@@ -154,7 +171,7 @@ def _read_document(rel_path: PurePath, data: bytes) -> tuple[dict[str, Any], lis
     return header, messages if isinstance(messages, list) else []
 
 
-def _replay_log(data: bytes) -> tuple[dict[str, Any], list[Any]]:
+def _replay_log(data: bytes) -> _Session:
     """The header and messages of a session log, as Gemini CLI loads it.
 
     A message is a record with an ``id`` and a ``type``; writing one again replaces it in
@@ -164,9 +181,11 @@ def _replay_log(data: bytes) -> tuple[dict[str, Any], list[Any]]:
     """
     header: dict[str, Any] = {}
     messages: dict[str, dict[str, Any]] = {}
+    n_bad_lines = n_unknown = 0
     for line in iter_lines(data):
         record = line.obj
         if record is None:
+            n_bad_lines += not line.blank
             continue
         if "$rewindTo" in record:
             _rewind(messages, record["$rewindTo"])
@@ -186,7 +205,9 @@ def _replay_log(data: bytes) -> tuple[dict[str, Any], list[Any]]:
             messages[record["id"]] = record
         elif isinstance(record.get("sessionId"), str):
             header.update(record)  # the header line
-    return header, list(messages.values())
+        else:
+            n_unknown += 1
+    return _Session(header, list(messages.values()), n_bad_lines, n_unknown)
 
 
 def _is_message(record: dict[str, Any]) -> bool:
@@ -258,9 +279,7 @@ def _read_header(
     session_id = _str(header.get("sessionId"))
     # The log's id, when it is the session the file name says. The file name holds only
     # the first eight characters of it (all of it for a subagent).
-    if session_id is not None and (
-        session_id == key or key.endswith("-" + session_id[:8]) or key == session_id
-    ):
+    if session_id is not None and (session_id == key or key.endswith("-" + session_id[:8])):
         raw.session_id = session_id
     raw.title = _str(header.get("summary"))
     if header.get("kind") == "subagent" or subagent_parent is not None:

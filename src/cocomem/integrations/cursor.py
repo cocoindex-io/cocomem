@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from cocomem.integrations._files import IntegrationError, read_text, write_text
+from cocomem.integrations._files import IntegrationError, dump_json, read_text, write_text
 from cocomem.integrations.claude_code import skill_text
 
 SERVER_NAME = "cocomem"
@@ -59,10 +59,6 @@ def _load_mcp(path: Path) -> tuple[str | None, dict[str, Any]]:
     return text, data
 
 
-def _dump(data: dict[str, Any]) -> str:
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-
-
 def _load_record(folder: Path) -> dict[str, bool]:
     try:
         data = json.loads(_record_path(folder).read_text(encoding="utf-8"))
@@ -89,7 +85,7 @@ def install(folder: Path) -> list[str]:
             "server": True,
         }
         data.setdefault("mcpServers", {})[SERVER_NAME] = dict(SERVER)
-        write_text(mcp, _dump(data))
+        write_text(mcp, dump_json(data, text))
         done.append(f"added the MCP server to {mcp}")
     skill = _skill_path(folder)
     if read_text(skill) != skill_text():
@@ -119,7 +115,7 @@ def uninstall(folder: Path) -> list[str]:
             if not data and record["file"]:
                 mcp.unlink()
             else:
-                write_text(mcp, _dump(data))
+                write_text(mcp, dump_json(data, text))
             done.append(f"removed the MCP server from {mcp}")
     skill = _skill_path(folder)
     if skill.exists():

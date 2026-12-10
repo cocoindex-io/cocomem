@@ -242,9 +242,11 @@ def test_parse_every_part_type(db: Db) -> None:
     assert calls["c8"].file_ops is None and calls["c8"].shell_command is None
     failed = [b for b in blocks if b.kind == KIND_TOOL_RESULT and b.tool_call_id == "c5"]
     assert failed[0].is_error and failed[0].text == "exit 1"
-    # The step ran a shell command: the patch's files that no file tool named changed.
-    change = next(b for b in blocks if b.kind == KIND_FILE_CHANGE)
-    assert change.changes == [(f"{CWD}/e.py", OP_EDIT)]
+    # The step ran shell commands: the patch's files that no file tool named are credited
+    # to the last of them, as files that command changed.
+    shell_results = {b.tool_call_id: b.shell_changes for b in blocks if b.shell_changes}
+    assert shell_results == {"c5": [(f"{CWD}/e.py", OP_EDIT)]}
+    assert KIND_FILE_CHANGE not in kinds
     # Every record has the time of its row.
     assert raw.records[0].ts == "2026-01-02T10:00:03.000Z"
 
@@ -494,3 +496,50 @@ def test_uninstall_leaves_an_edited_entry(config: Path) -> None:
     assert "cocomem" in json.loads(path.read_text())["mcp"]
     assert "instructions" not in json.loads(path.read_text())
     assert not (config / "cocomem.md").exists()
+
+
+def test_a_git_command_that_changed_files_gives_no_edits(db: Db) -> None:
+    sid = db.session("ses_g")
+    db.part(sid, db.message(sid, "user"), type="text", text="switch to main")
+    step = db.message(sid, "assistant")
+    db.tool(sid, step, "edit", "e1", {"filePath": "x.py", "oldString": "a", "newString": "b"})
+    db.tool(sid, step, "bash", "g1", {"command": "git checkout main"})
+    db.part(sid, step, type="patch", hash="h", files=[f"{CWD}/x.py", f"{CWD}/y.py"])
+    data = OpencodeAdapter().export_session(db.path, sid)
+    assert data is not None
+    src = SourceSpec(name="opencode", agent="opencode", root=str(db.path))
+    rows = ingest.session_rows(PurePath(sid), db.path, data, src, ExcludeSpec())
+    assert rows is not None
+    # x.py, named by the edit tool with a relative path, is not counted again from the patch;
+    # y.py came from the checkout, so it is not an edit.
+    assert sorted((t.path, t.op, t.via) for t in rows.file_touches) == [
+        ("x.py", OP_EDIT, "tool"),
+        ("y.py", OP_EDIT, "git"),
+    ]
+    assert [t.n_files_edited for t in rows.turns] == [1]
+
+
+def test_export_of_an_older_schema_takes_the_columns_it_has(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, "
+        "time_created INTEGER, time_updated INTEGER, summary_diffs TEXT);"
+        "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, "
+        "time_updated INTEGER, data TEXT);"
+        "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, "
+        "time_updated INTEGER, data TEXT);"
+        "INSERT INTO session VALUES ('ses_old', '/repo', 't', 1, 2, 'bulky');"
+    )
+    conn.commit()
+    conn.close()
+    data = OpencodeAdapter().export_session(path, "ses_old")
+    assert data is not None
+    header = json.loads(data.splitlines()[0])["session"]
+    assert header == {
+        "id": "ses_old",
+        "directory": "/repo",
+        "title": "t",
+        "time_created": 1,
+        "time_updated": 2,
+    }

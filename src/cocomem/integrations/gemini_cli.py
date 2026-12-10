@@ -284,10 +284,7 @@ def _uninstall_settings(path: Path) -> str | None:
 def _context_files(home: Path) -> list[Path]:
     """The global context files, the one install writes first: ``context.fileName`` of the
     user's settings, else ``GEMINI.md``."""
-    try:
-        data = _parse(home / _SETTINGS, read_text(home / _SETTINGS) or "")
-    except IntegrationError:
-        data = {}
+    data = _parse(home / _SETTINGS, read_text(home / _SETTINGS) or "")
     context = data.get("context")
     names = context.get("fileName") if isinstance(context, dict) else None
     if isinstance(names, str):
@@ -313,7 +310,7 @@ def uninstall(folder: Path | None = None) -> list[str]:
     line = _uninstall_settings(home / _SETTINGS)
     if line is not None:
         done.append(line)
-    for path in {*_context_files(home), home / _CONTEXT_FILE}:
+    for path in dict.fromkeys([*_context_files(home), home / _CONTEXT_FILE]):
         removed = uninstall_md_section(path)
         if removed:
             done.append(f"removed the section from {path}")

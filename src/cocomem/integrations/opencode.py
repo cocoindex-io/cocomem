@@ -21,7 +21,13 @@ import re
 from pathlib import Path
 from typing import Any
 
-from cocomem.integrations._files import INSTRUCTIONS, IntegrationError, read_text, write_text
+from cocomem.integrations._files import (
+    INSTRUCTIONS,
+    IntegrationError,
+    dump_json,
+    read_text,
+    write_text,
+)
 
 SERVER = "cocomem"
 SERVER_ENTRY: dict[str, Any] = {"type": "local", "command": ["cocomem", "mcp"], "enabled": True}
@@ -97,13 +103,6 @@ def _load(path: Path, text: str) -> tuple[dict[str, Any], bool]:
     return data, plain
 
 
-def _dump(data: dict[str, Any], text: str) -> str:
-    """The config as JSON, indented as the file was (two spaces when it was empty)."""
-    match = re.search(r"\n([ \t]+)\S", text)
-    indent = match.group(1) if match else "  "
-    return json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
-
-
 # --- install -------------------------------------------------------------------------------
 
 
@@ -137,7 +136,7 @@ def install(folder: Path | None = None) -> list[str]:
             data["mcp"] = {**(servers or {}), SERVER: SERVER_ENTRY}
         if not has_entry:
             data["instructions"] = [*(entries or []), str(instructions)]
-        write_text(path, _dump(data, text))
+        write_text(path, dump_json(data, text))
         what = " and ".join(
             w
             for w, needed in (
@@ -189,7 +188,7 @@ def uninstall(folder: Path | None = None) -> list[str]:
             if not entries:
                 del data["instructions"]
         if data:
-            write_text(path, _dump(data, text))
+            write_text(path, dump_json(data, text))
         else:
             path.unlink()  # install made the file, or it held only what install added
         done.append(f"removed cocomem from {path}")

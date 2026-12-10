@@ -7,6 +7,7 @@ import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PurePath
 from typing import Any, Protocol, runtime_checkable
 
@@ -45,8 +46,10 @@ class _Reader(Protocol):
 class Adapter(_Reader, Protocol):
     """Turns one session file of one agent into a ``RawSession``.
 
-    A source root is a folder, and each session is a file under it. ``parse`` is a pure
-    function of the path and the bytes. Its source is covered by the pipeline's ingest
+    A source root is a folder, and each session is a file under it. ``parse`` is a function
+    of the path and the bytes, except for a side file it may read (see ``_Reader.parse``):
+    the session runs again only when its own file changes, so what a side file says is as
+    of the last change of the session. Its source is covered by the pipeline's ingest
     fingerprint, so a change here runs every session again.
     """
 
@@ -100,6 +103,18 @@ def open_database(db: Path, *, timeout_s: float = 5.0) -> sqlite3.Connection:
     conn = sqlite3.connect(uri, uri=True, timeout=timeout_s, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def epoch_ms_to_iso(value: object) -> str | None:
+    """An epoch time in milliseconds as UTC ISO 8601 with milliseconds, the form the store
+    keeps; None for a value that is not such a time."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    try:
+        moment = datetime.fromtimestamp(value / 1000, tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
 def jsonl(records: Iterable[Any]) -> bytes:

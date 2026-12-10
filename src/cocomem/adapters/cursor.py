@@ -24,13 +24,12 @@ import os
 import sqlite3
 import sys
 import threading
-import time
-from datetime import UTC, datetime
+from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from cocomem.adapters.base import iter_records, jsonl, open_database, parse_json
+from cocomem.adapters.base import epoch_ms_to_iso, iter_records, jsonl, open_database, parse_json
 from cocomem.model import (
     KIND_ANSWER,
     KIND_PROMPT,
@@ -146,18 +145,21 @@ class CursorAdapter:
 
     def list_sessions(self, db: Path) -> dict[str, str]:
         """Chats with at least one message. The version of a chat is the size and update
-        time of its record and the number of its messages: Cursor rewrites the chat record
-        as a conversation goes on, so neither message needs to be read."""
+        time of its record, the number of its messages, and the folder of its workspace:
+        Cursor rewrites the chat record as a conversation goes on, so no message needs to
+        be read, and a chat that a workspace lists only later is exported again then."""
         conn = open_database(db)
         try:
             rows = conn.execute(_LIST_SQL).fetchall()
+            folders = _workspace_folders(conn, db)
         finally:
             conn.close()
         out: dict[str, str] = {}
         for composer_id, size, n_bubbles, updated, n_inline in rows:
             if not n_bubbles and not n_inline:
                 continue  # an empty chat
-            out[composer_id] = f"{size}:{updated}:{n_bubbles or 0}:{n_inline or 0}"
+            folder = folders.get(composer_id, "")
+            out[composer_id] = f"{size}:{updated}:{n_bubbles or 0}:{n_inline or 0}:{folder}"
         return out
 
     def export_session(self, db: Path, session_id: str) -> bytes | None:
@@ -187,7 +189,7 @@ class CursorAdapter:
             elif isinstance(inline, list):
                 lines.extend(item for item in inline if isinstance(item, dict))
             head = {k: v for k, v in composer.items() if k not in _DROPPED_COMPOSER_FIELDS}
-            workspace = _workspace_of(conn, db, session_id)
+            workspace = _workspace_folders(conn, db).get(session_id)
             if workspace is not None:
                 head[WORKSPACE_FIELD] = workspace
         finally:
@@ -263,21 +265,21 @@ def _load(conn: sqlite3.Connection, key: str) -> Any:
     return parse_json(value) if isinstance(value, str) else None
 
 
-def _workspace_of(conn: sqlite3.Connection, db: Path, composer_id: str) -> str | None:
-    """The folder of the workspace a chat belongs to, from Cursor's own records of it."""
+def _workspace_folders(conn: sqlite3.Connection, db: Path) -> dict[str, str]:
+    """The folder of the workspace of each chat that Cursor's own records place in one."""
     storage = db.parent.parent / "workspaceStorage"
-    # Newer versions keep a header per chat with its workspace's id.
+    folders = dict(_WORKSPACES.folders(storage))
+    # Newer versions keep a header per chat with its workspace's id; it wins.
     try:
-        row = conn.execute(
-            "SELECT workspaceId FROM composerHeaders WHERE composerId = ?", (composer_id,)
-        ).fetchone()
+        rows = conn.execute("SELECT composerId, workspaceId FROM composerHeaders").fetchall()
     except sqlite3.Error:
-        row = None
-    if row is not None and isinstance(row[0], str) and row[0]:
-        folder = _workspace_folder(storage / row[0])
-        if folder is not None:
-            return folder
-    return _WORKSPACES.lookup(storage, composer_id)
+        rows = []
+    for composer_id, workspace_id in rows:
+        if isinstance(composer_id, str) and isinstance(workspace_id, str) and workspace_id:
+            folder = _workspace_folder(storage / workspace_id)
+            if folder is not None:
+                folders[composer_id] = folder
+    return folders
 
 
 def _workspace_folder(workspace_dir: Path) -> str | None:
@@ -305,85 +307,104 @@ def _workspace_folder(workspace_dir: Path) -> str | None:
     return os.path.normpath(os.path.join(os.path.dirname(workspace_file), first))
 
 
+@dataclass(frozen=True)
+class _Workspace:
+    """What one ``workspaceStorage`` entry says, as of one state of its database."""
+
+    stamp: tuple[tuple[int, int] | None, ...]  # time and size of its database files
+    folder: str | None
+    composer_ids: tuple[str, ...]
+
+
 class _WorkspaceIndex:
-    """Which workspace each chat belongs to, read from every ``workspaceStorage`` database.
+    """Which workspace each chat belongs to, from every ``workspaceStorage`` database.
 
-    Built once and kept: reading some 100 small databases for each chat would make the
-    first scan slow. Built again when it is older than ``MAX_AGE_S``, or when a chat is not
-    in it and it is older than ``MISS_AGE_S`` (a chat started since). A chat that is still
-    missing after it was built again (one of a window with no folder, or of a workspace
-    that is gone) does not cause another build until the next scheduled one.
+    Reading some 100 small databases for each chat would make a scan slow, so what each
+    one says is kept, and read again only when the time or size of its files changed. A
+    chat that a workspace lists only after it was first exported is found at the next
+    listing, which then gives the chat a new version.
     """
-
-    MAX_AGE_S = 300.0
-    MISS_AGE_S = 5.0
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        # By storage folder: when the index was built, chat -> folder, and the chats that
-        # were looked up and missing since.
-        self._built: dict[Path, tuple[float, dict[str, str], set[str]]] = {}
+        self._by_storage: dict[Path, dict[str, _Workspace]] = {}
 
-    def lookup(self, storage: Path, composer_id: str) -> str | None:
+    def folders(self, storage: Path) -> dict[str, str]:
         with self._lock:
-            now = time.monotonic()
-            built = self._built.get(storage)
-            if built is None or now - built[0] > self.MAX_AGE_S:
-                built = (now, _read_workspaces(storage), set())
-                self._built[storage] = built
-            elif (
-                composer_id not in built[1]
-                and composer_id not in built[2]
-                and now - built[0] > self.MISS_AGE_S
-            ):
-                built = (now, _read_workspaces(storage), built[2])
-                self._built[storage] = built
-                if composer_id not in built[1]:
-                    built[2].add(composer_id)  # built again for it, and still missing
-            return built[1].get(composer_id)
+            known = self._by_storage.get(storage, {})
+            current: dict[str, _Workspace] = {}
+            try:
+                names = sorted(entry.name for entry in os.scandir(storage) if entry.is_dir())
+            except OSError:
+                names = []
+            for name in names:
+                workspace_dir = storage / name
+                stamp = _stamp(workspace_dir / "state.vscdb")
+                cached = known.get(name)
+                current[name] = (
+                    cached
+                    if cached is not None and cached.stamp == stamp
+                    else _read_workspace(workspace_dir, stamp)
+                )
+            self._by_storage[storage] = current
+        out: dict[str, str] = {}
+        for workspace in current.values():
+            if workspace.folder is not None:
+                for composer_id in workspace.composer_ids:
+                    out.setdefault(composer_id, workspace.folder)
+        return out
 
 
 _WORKSPACES = _WorkspaceIndex()
 
 
-def _read_workspaces(storage: Path) -> dict[str, str]:
-    out: dict[str, str] = {}
-    try:
-        entries = sorted(storage.iterdir())
-    except OSError:
-        return out
-    for workspace_dir in entries:
-        db = workspace_dir / "state.vscdb"
-        if not db.is_file():
-            continue
-        folder = _workspace_folder(workspace_dir)
-        if folder is None:
-            continue
+def _stamp(db: Path) -> tuple[tuple[int, int] | None, ...]:
+    """The time and size of a database and its write-ahead log."""
+    stamp: list[tuple[int, int] | None] = []
+    for path in (db, db.with_name(db.name + "-wal")):
         try:
-            conn = open_database(db, timeout_s=1.0)
-            try:
-                row = conn.execute(
-                    "SELECT value FROM ItemTable WHERE key = 'composer.composerData'"
-                ).fetchone()
-            finally:
-                conn.close()
-        except sqlite3.Error:
-            continue
-        if row is None or row[0] is None:
-            continue
-        value = row[0].decode("utf-8", "replace") if isinstance(row[0], bytes) else row[0]
-        data = parse_json(value) if isinstance(value, str) else None
-        if not isinstance(data, dict):
-            continue
-        composers = data.get("allComposers")
-        for item in composers if isinstance(composers, list) else []:
-            composer_id = item.get("composerId") if isinstance(item, dict) else None
-            if isinstance(composer_id, str):
-                out.setdefault(composer_id, folder)
-        selected = data.get("selectedComposerId")
-        if isinstance(selected, str):
-            out.setdefault(selected, folder)
-    return out
+            st = path.stat()
+        except OSError:
+            stamp.append(None)
+        else:
+            stamp.append((st.st_mtime_ns, st.st_size))
+    return tuple(stamp)
+
+
+def _read_workspace(workspace_dir: Path, stamp: tuple[tuple[int, int] | None, ...]) -> _Workspace:
+    """The folder of a workspace and the chats its database lists."""
+    # A database that cannot be read now keeps no stamp, so the next listing reads it again.
+    none = _Workspace((), None, ())
+    db = workspace_dir / "state.vscdb"
+    folder = _workspace_folder(workspace_dir)
+    if folder is None or not db.is_file():
+        return none
+    try:
+        conn = open_database(db, timeout_s=1.0)
+        try:
+            row = conn.execute(
+                "SELECT value FROM ItemTable WHERE key = 'composer.composerData'"
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return none
+    if row is None or row[0] is None:
+        return _Workspace(stamp, folder, ())
+    value = row[0].decode("utf-8", "replace") if isinstance(row[0], bytes) else row[0]
+    data = parse_json(value) if isinstance(value, str) else None
+    if not isinstance(data, dict):
+        return _Workspace(stamp, folder, ())
+    ids: list[str] = []
+    composers = data.get("allComposers")
+    for item in composers if isinstance(composers, list) else []:
+        composer_id = item.get("composerId") if isinstance(item, dict) else None
+        if isinstance(composer_id, str):
+            ids.append(composer_id)
+    selected = data.get("selectedComposerId")
+    if isinstance(selected, str):
+        ids.append(selected)
+    return _Workspace(stamp, folder, tuple(ids))
 
 
 # --- parsing -------------------------------------------------------------------------------
@@ -431,22 +452,14 @@ def _bubble_time(bubble: dict[str, Any]) -> str | None:
     if isinstance(created, str) and created:
         return created
     if isinstance(created, int | float) and not isinstance(created, bool):
-        return _epoch_ms(created)
+        return epoch_ms_to_iso(created)
     timing = bubble.get("timingInfo")
     if isinstance(timing, dict):
         for key in ("clientStartTime", "clientRpcSendTime", "clientEndTime"):
             value = timing.get(key)
             if isinstance(value, int | float) and not isinstance(value, bool):
-                return _epoch_ms(value)
+                return epoch_ms_to_iso(value)
     return None
-
-
-def _epoch_ms(value: float) -> str | None:
-    try:
-        moment = datetime.fromtimestamp(value / 1000, tz=UTC)
-    except (OverflowError, OSError, ValueError):
-        return None
-    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
 def _summary_text(value: object) -> str | None:

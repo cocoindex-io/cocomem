@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -44,6 +46,14 @@ def write_text(path: Path, text: str) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def dump_json(data: object, text: str | None) -> str:
+    """``data`` as JSON indented the way ``text``, the file it replaces, was (two spaces
+    when there was none)."""
+    match = re.search(r"\n([ \t]+)\S", text or "")
+    indent = match.group(1) if match else "  "
+    return json.dumps(data, indent=indent, ensure_ascii=False) + "\n"
 
 
 # --- a block of cocomem's own in a file of the user's -----------------------------------

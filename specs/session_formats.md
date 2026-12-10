@@ -224,7 +224,7 @@ Any other type counts as unknown.
 
 Paths are usually absolute; a relative one is relative to the session's directory.
 
-**Patch parts.** opencode takes a snapshot of the whole worktree at each step, and a `patch` part lists every file that changed during the step: the step's own edits, but also changes the user or another program made meanwhile. In the sample, steps that only read files have patch parts too. So cocomem takes a patch part's files as changes only in a step that ran a `bash` command, and only those the step's file tools did not name.
+**Patch parts.** opencode takes a snapshot of the whole worktree at each step, and a `patch` part lists every file that changed during the step: the step's own edits, but also changes the user or another program made meanwhile. In the sample, steps that only read files have patch parts too. So cocomem takes a patch part's files as changes only in a step that ran a `bash` command, and only those the step's file tools did not name (paths compared after resolving them against the session's directory). They become files that command changed, on the result of the step's last `bash` call, as Claude Code's `bashEditDiff` does: so files a `git checkout` brought in are marked `via = 'git'` and are not counted as edits.
 
 **Who started a session.** A session with a `parent_id` was started by an agent (the `task` tool). Any other session counts as started by the user once it has a typed text part.
 

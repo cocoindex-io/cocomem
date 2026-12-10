@@ -350,19 +350,16 @@ def init(
     paths = _paths()
     interactive = sys.stdin.isatty() and sys.stdout.isatty() and not yes
     found = discovery.discover()
-    supported = [f for f in found if f.supported]
     current: Settings | None = None
     if is_set_up(paths):
         current = _settings(paths)
 
     typer.echo("Agent sessions found on this machine:")
     for f in found:
-        mark = "x" if f.supported else " "
-        count = f"{f.n_sessions:>6,} sessions" if f.supported else f.note or ""
-        typer.echo(f"  [{mark}] {f.agent:<12} {f.root:<44} {count}")
-        if f.supported and f.note:
+        typer.echo(f"  [x] {f.agent:<12} {f.root:<44} {f.n_sessions:>6,} sessions")
+        if f.note:
             typer.echo(f"      {f.note}")
-    if not supported and not (current and current.sources):
+    if not found and not (current and current.sources):
         typer.echo("\nNo sessions of a supported agent were found. Nothing to index.", err=True)
         raise typer.Exit(ops.EXIT_ERROR)
 
@@ -370,7 +367,7 @@ def init(
     # written. The others are new: each gets a name that no source has.
     sources: list[Source] = list(current.sources) if current else []
     set_up: dict[str, Source] = {}  # found root -> the source that has it
-    for f in supported:
+    for f in found:
         real = f.source().real_root()
         same = [s for s in sources if s.real_root() == real]
         if same:
@@ -387,17 +384,17 @@ def init(
                     value=f.root,
                     checked=(f.root in enabled_before) if current else True,
                 )
-                for f in supported
+                for f in found
             ],
         ).ask()
         if picked is None:
             raise typer.Exit(ops.EXIT_ERROR)
         selected = set(picked)
     else:
-        selected = enabled_before if current else {f.root for f in supported}
+        selected = enabled_before if current else {f.root for f in found}
 
     names = {s.name for s in sources}
-    for f in supported:
+    for f in found:
         source = set_up.get(f.root)
         if source is None:
             source = f.source()

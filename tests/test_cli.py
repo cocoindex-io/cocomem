@@ -77,7 +77,7 @@ def test_discovery(cocomem_home: Paths) -> None:
     (home / ".claude-y").symlink_to(home / ".claude-x")
     builders.write_jsonl(builders.codex_session_path(home / ".codex"), builders.sample_codex())
 
-    found = [f for f in discovery.discover() if f.supported]
+    found = discovery.discover()
     assert sorted((f.agent, f.name, f.n_sessions) for f in found) == [
         ("claude-code", "claude", 1),
         ("claude-code", "claude-x", 1),

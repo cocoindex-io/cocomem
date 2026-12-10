@@ -166,14 +166,6 @@ def moves_files_with_git(command: str) -> bool:
     return any(_GIT_MOVES_FILES.match(part) for part in parts)
 
 
-def _command_text(call: RawBlock) -> str:
-    """The shell command of a tool call, or an empty string when it is not a shell call."""
-    if call.shell_command is not None:
-        return call.shell_command
-    command = (call.tool_input or {}).get("command")
-    return command if isinstance(command, str) else ""
-
-
 def _shell_command(call: RawBlock) -> str | None:
     """The command line of a call to a shell tool, or None for any other call.
 
@@ -318,7 +310,7 @@ def normalize(
                     found = list(_result_links(text, call.block if call is not None else None))
                 # A file the shell command changed is a touch of the call, not of its output.
                 if block.shell_changes:
-                    shell_command = _command_text(call.block) if call is not None else ""
+                    shell_command = (_shell_command(call.block) if call is not None else None) or ""
                     via = VIA_GIT if moves_files_with_git(shell_command) else VIA_SHELL
                     for path, op in block.shell_changes:
                         touch(path, op, 1, via, call.at if call is not None else here)

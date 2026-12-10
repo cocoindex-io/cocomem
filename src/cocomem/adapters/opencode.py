@@ -19,11 +19,11 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path, PurePath
 from typing import Any
 
 from cocomem.adapters.base import (
+    epoch_ms_to_iso,
     iter_records,
     jsonl,
     open_database,
@@ -32,7 +32,6 @@ from cocomem.adapters.base import (
 )
 from cocomem.model import (
     KIND_ANSWER,
-    KIND_FILE_CHANGE,
     KIND_INJECTED,
     KIND_PROMPT,
     KIND_SUMMARY,
@@ -152,7 +151,6 @@ class OpencodeAdapter:
         title: str | None = None
         message_cwd: str | None = None
         assistant_agent: str | None = None
-        saw_prompt = False
 
         for seq, obj in iter_records(data, raw):
             line_type = obj.get("type")
@@ -199,14 +197,13 @@ class OpencodeAdapter:
             role = roles.get(message_id)
             if role == "user":
                 blocks = _user_part_blocks(part, typed_kind)
-                if not saw_prompt and any(b.kind == KIND_PROMPT for b in blocks):
-                    saw_prompt = True
-                    if raw.started_by is None:
-                        raw.started_by = STARTED_BY_USER
+                if raw.started_by is None and any(b.kind == KIND_PROMPT for b in blocks):
+                    raw.started_by = STARTED_BY_USER
             elif role == "assistant":
-                step = steps.setdefault(message_id, _Step())
+                step = steps.setdefault(message_id, _Step(directory))
                 if part_type == "patch":
-                    blocks = _patch_blocks(part, step)
+                    _add_patch(part, step)
+                    blocks = []
                 else:
                     blocks = _assistant_part_blocks(part, summary=message_id in summaries)
                     step.add(blocks)
@@ -214,7 +211,7 @@ class OpencodeAdapter:
                 blocks = []  # a part of a message the export does not hold
             if blocks:
                 raw.records.append(
-                    RawRecord(seq=seq, ts=_iso(obj.get("time_created")), blocks=blocks)
+                    RawRecord(seq=seq, ts=epoch_ms_to_iso(obj.get("time_created")), blocks=blocks)
                 )
 
         raw.cwd = directory or message_cwd
@@ -230,20 +227,27 @@ class OpencodeAdapter:
 
 
 def _export(conn: sqlite3.Connection, session_id: str) -> bytes | None:
-    columns = ", ".join(f"s.{c}" for c in _SESSION_COLUMNS)
-    try:
-        session = conn.execute(
-            f"SELECT {columns}, p.worktree AS project_worktree, p.vcs AS project_vcs "
-            "FROM session s LEFT JOIN project p ON p.id = s.project_id WHERE s.id = ?",
-            (session_id,),
-        ).fetchone()
-    except sqlite3.OperationalError:
-        # An older database without one of the columns: take what there is.
-        session = conn.execute("SELECT * FROM session WHERE id = ?", (session_id,)).fetchone()
+    # An older database may lack some of the columns: take those of them it has.
+    have = _columns(conn, "session")
+    columns = [f"s.{c}" for c in _SESSION_COLUMNS if c in have]
+    project = _columns(conn, "project")
+    if "project_id" in have and {"id", "worktree", "vcs"} <= project:
+        columns += ["p.worktree AS project_worktree", "p.vcs AS project_vcs"]
+        join = "LEFT JOIN project p ON p.id = s.project_id"
+    else:
+        join = ""
+    session = conn.execute(
+        f"SELECT {', '.join(columns)} FROM session s {join} WHERE s.id = ?", (session_id,)
+    ).fetchone()
     if session is None:
         return None
     header = {key: session[key] for key in session.keys()}  # noqa: SIM118 - a sqlite3.Row
     return jsonl([{"type": "session", "session": header}, *_message_lines(conn, session_id)])
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """The columns of a table; none when there is no such table."""
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
 def _message_lines(conn: sqlite3.Connection, session_id: str) -> Iterator[dict[str, Any]]:
@@ -330,39 +334,45 @@ def _assistant_part_blocks(part: dict[str, Any], *, summary: bool) -> list[RawBl
 class _Step:
     """What the tool calls of one assistant message (one step of the agent) did."""
 
-    shell: bool = False  # it ran a shell command
-    paths: set[str] = field(default_factory=set)  # files its file tools named
+    directory: str | None  # the session's, against which a relative path is resolved
+    shell_results: list[RawBlock] = field(default_factory=list)  # of its shell commands
+    paths: set[str] = field(default_factory=set)  # files its file tools named, absolute
 
     def add(self, blocks: list[RawBlock]) -> None:
+        shell_calls = {b.tool_call_id for b in blocks if b.shell_command is not None}
         for block in blocks:
-            if block.shell_command is not None:
-                self.shell = True
-            self.paths.update(path for path, _op in block.file_ops or ())
+            if block.kind == KIND_TOOL_RESULT and block.tool_call_id in shell_calls:
+                self.shell_results.append(block)
+            self.paths.update(self.absolute(path) for path, _op in block.file_ops or ())
+
+    def absolute(self, path: str) -> str:
+        if os.path.isabs(path) or not self.directory:
+            return path
+        return os.path.normpath(os.path.join(self.directory, path))
 
 
-def _patch_blocks(part: dict[str, Any], step: _Step) -> list[RawBlock]:
-    """The files that changed during a step, when a shell command of the step may have
-    changed them.
+def _add_patch(part: dict[str, Any], step: _Step) -> None:
+    """Credit the files that changed during a step to its shell command, when it ran one.
 
     A ``patch`` part lists every file of the worktree that changed while the step ran,
     from a snapshot of the whole worktree: the changes of the user, of other agents and of
     the step's own file tools alike. Only a step that ran a shell command can account for
-    a change its file tools do not show, so only such a step gives the files its file
-    tools did not name, as a ``file_change``.
+    a change its file tools do not show, so the files its file tools did not name become
+    files that command changed (``shell_changes`` on its result). So a ``git checkout`` is
+    told from an edit as it is for Claude Code. When the step ran several commands, the
+    last one is credited: the snapshot cannot tell them apart.
     """
-    if not step.shell:
-        return []
-    files = [f for f in part.get("files") or () if isinstance(f, str) and f and f not in step.paths]
-    if not files:
-        return []
-    return [
-        RawBlock(
-            kind=KIND_FILE_CHANGE,
-            text="\n".join(f"update {f}" for f in files),
-            changes=[(f, OP_EDIT) for f in files],
-            ok=True,
-        )
+    if not step.shell_results:
+        return
+    named = step.paths
+    files = [
+        step.absolute(f)
+        for f in part.get("files") or ()
+        if isinstance(f, str) and f and step.absolute(f) not in named
     ]
+    if files:
+        result = step.shell_results[-1]
+        result.shell_changes = [*(result.shell_changes or []), *((f, OP_EDIT) for f in files)]
 
 
 def _tool_blocks(part: dict[str, Any]) -> list[RawBlock]:
@@ -510,14 +520,3 @@ def _dict(value: object) -> dict[str, Any]:
 
 def _compact_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-def _iso(value: object) -> str | None:
-    """An epoch time in milliseconds as UTC ISO 8601 with milliseconds."""
-    if not isinstance(value, int | float) or isinstance(value, bool):
-        return None
-    try:
-        moment = datetime.fromtimestamp(value / 1000, tz=UTC)
-    except (OverflowError, OSError, ValueError):
-        return None
-    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
