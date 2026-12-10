@@ -1,143 +1,195 @@
-# cocomem
+<!-- Image paths. Each <source srcset> stays relative, so GitHub resolves it on any branch or fork.
+     Each <img src> is absolute because PyPI drops <source> and cannot resolve relative paths; it
+     points at assets/ on cocomem's main. If the assets live elsewhere, change both. -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/cover-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/cover-light.svg">
+    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/cover-light.svg" alt="After a compaction. Left: the agent alone has a summary in place of the earlier turns and cannot say why the merge queue failed. Right: with cocomem every turn is still on disk, and the agent reads the one it needs back." width="880"/>
+  </picture>
+</p>
 
-The agent never has to "save a memory". The log is the memory. cocomem provides simple, cheap and fast search on codex and claude code sessions, just give the agent a database (sqlite) and the robust materialization to bridge the session and the database. Built on [CocoIndex](https://github.com/cocoindex-io/cocoindex), an ultra performant incremental engine to materialize unstructured data like sessions and code. 
+<h1 align="center">The log <em>is</em> the memory.</h1>
 
+<p align="center">
+  <b>cocomem gives Claude Code and Codex search over their own session history.</b><br/>
+  <sub>Nothing to curate &nbsp;·&nbsp; no model &nbsp;·&nbsp; runs on your machine</sub>
+</p>
 
-No vector database or other things.  2X cheaper than claude grep from session blob.
+<p align="center">
+  <a href="https://github.com/cocoindex-io/cocomem" title="Star cocomem on GitHub"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/star-btn-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/star-btn-light.svg"><img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/star-btn-light.svg" alt="Star cocomem on GitHub" height="36"/></picture></a>
+</p>
 
+<p align="center">
+  <a href="https://pypi.org/project/cocomem/"><img alt="pypi" src="https://img.shields.io/pypi/v/cocomem?style=flat-square&labelColor=1c1917&color=44403c&label=pypi"/></a>
+  <a href="https://pepy.tech/projects/cocomem"><img alt="downloads" src="https://img.shields.io/pepy/dt/cocomem?style=flat-square&labelColor=1c1917&color=44403c&label=downloads"/></a>
+  <img alt="python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-44403c?style=flat-square&labelColor=1c1917"/>
+  <a href="https://opensource.org/licenses/Apache-2.0"><img alt="license Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-44403c?style=flat-square&labelColor=1c1917"/></a>
+  <a href="https://discord.com/invite/zpA9S2DR7s"><img alt="discord" src="https://img.shields.io/discord/1314801574169673738?style=flat-square&labelColor=1c1917&color=44403c&label=discord"/></a>
+</p>
 
-**Your coding agent already wrote down everything it did. cocomem lets it read that back.** Claude Code and Codex save every session to disk. But Claude Code rarely looks at those files on its own: in our tests it opened them in about one run out of four, and the rest of the time it answered as if the past had never happened. cocomem fixes that. It indexes the session logs on your machine, with no model and nothing for you to write down, and the agent searches them itself. The result on LongMemEval and BEAM: Claude Code with cocomem gets **2.4–4.7×** more answers right than Claude Code alone, and with Opus 5.5 it scores the same as a Claude Code that was told exactly where its history is, at **50–80%** of the cost. Benchmark included.
+<p align="center">
+  <sub><a href="https://cocoindex.io/blogs/cocomem/">Announcement</a> &nbsp;·&nbsp; <a href="https://cocoindex.io">cocoindex.io</a> &nbsp;·&nbsp; <a href="https://discord.com/invite/zpA9S2DR7s">Discord</a> &nbsp;·&nbsp; <a href="https://x.com/cocoindex_io">X</a></sub>
+</p>
 
-"""
-Letting an agent run SQL queries and FTS5 search over raw event logs sets the Pareto frontier on cost and accuracy, beating or matching both bare in-context learning (ICL) and specialised memory systems.
-"""
-See benchmark from [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/stats-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/stats-light.svg">
+    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/stats-light.svg" alt="2.4 to 4.7 times more questions answered right · already on disk: Claude Code and Codex log every turn · no model: SQLite with FTS5, no vector database · local: runs on your machine" width="880"/>
+  </picture>
+</p>
 
+<br/>
 
-See [Benchmark](https://cocoindex.io/blogs/cocomem/#claude-code-with-and-without-cocomem) of this project:
-<img width="892" height="613" alt="Screenshot 2026-12-09 at 6 39 49 PM" src="https://github.com/user-attachments/assets/da1287f7-5371-4a7e-9ef1-7d27f84489a5" />
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/terminal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/terminal-light.svg">
+    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/terminal-light.svg" alt="Animated terminal: `cocomem search merge queue failed` returns three ranked hits with session addresses, kinds and ages; `cocomem read 3f9a1c2b:212` prints the records around the hit." width="880"/>
+  </picture>
+</p>
+
+<br/>
+
+## Why cocomem
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/pillars-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/pillars-light.svg">
+    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/pillars-light.svg" alt="Three cards: Nothing to curate — the agent's own log is the memory; Survives compaction — the agent reads its earlier turns back; Local, no model — SQLite with FTS5, no vector DB, no cloud." width="880"/>
+  </picture>
+</p>
+
+Claude Code and Codex already write every prompt, answer, tool call and tool result to disk. They just never read it back. In our benchmark runs, Claude Code alone opened its own logs in at most a third of the runs, and almost never on long histories. The rest of the time it answered as if the past had never happened.
+
+cocomem indexes those logs on your machine, with no model and nothing for you to write down, and the agent searches them itself. Memory systems that extract facts or write summaries decide at write time what a future question will need, and lose the rest. Searching the raw log defers that decision to query time. [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory) found that an agent with SQL and full-text search over its own event log "sets the Pareto frontier on cost and accuracy". cocomem is that idea, packaged for coding agents.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/compaction-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/compaction-light.svg">
+    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/compaction-light.svg" alt="Two timelines of turns. In the agent's context, a compaction squashes the first ten turns into a summary and keeps the last four. On disk, every turn stays in the log; a magnifier sweeps it and an arrow reads an earlier turn back into the agent." width="880"/>
+  </picture>
+</p>
+
+## Benchmarks
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/numbers-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/numbers-light.svg">
+    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/numbers-light.svg" alt="2.4 to 4.7 times more questions answered right. A chart of score against median cost per run for Opus 5.5 on four benchmarks: alone, with cocomem, and told where the logs are. With cocomem the score sits by the hinted agent's at half to nine tenths of its cost." width="880"/>
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/bench-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/bench-light.svg">
+    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/bench-light.svg" alt="Bar chart for Sonnet 5.5 and Opus 5.5 on LongMemEval V1-S, V1-M, BEAM 1M and BEAM 10M: Claude Code alone scores 18 to 38 percent of the maximum; with cocomem it scores 59 to 97 percent." width="880"/>
+  </picture>
+</p>
+
+The gain holds for both models on all four benchmarks. Against an agent told in the prompt exactly where the raw logs are, Opus 5.5 with cocomem scores about the same on three of the four at **half to nine tenths** of the cost per run, and Sonnet 5.5 trails the hinted agent by more as the history grows.
+
+<details>
+<summary><b>Exact numbers</b> — score and median cost per run</summary>
+<br/>
+
+LongMemEval scores are correct answers out of 60. BEAM scores are the official 0–1 score over 100 questions. Each question ran three times; the score is the mean, the cost the median per run.
+
+| Benchmark | Model | Claude Code alone | with cocomem | told where the logs are |
+|---|---|---|---|---|
+| LongMemEval V1-S (about 50 sessions) | Sonnet 5.5 | 12.0 · $0.008 | **56.3** · $0.020 | 56.3 · $0.033 |
+| | Opus 5.5 | 22.7 · $0.016 | **58.0** · $0.049 | 58.3 · $0.055 |
+| LongMemEval V1-M (10× the history) | Sonnet 5.5 | 11.7 · $0.008 | **54.0** · $0.025 | 56.3 · $0.042 |
+| | Opus 5.5 | 22.3 · $0.016 | **57.3** · $0.065 | 57.7 · $0.074 |
+| BEAM 1M (about 1M tokens of history) | Sonnet 5.5 | 0.283 · $0.009 | **0.693** · $0.053 | 0.737 · $0.088 |
+| | Opus 5.5 | 0.313 · $0.018 | **0.739** · $0.120 | 0.741 · $0.187 |
+| BEAM 10M (about 10M tokens) | Sonnet 5.5 | 0.183 · $0.009 | **0.589** · $0.056 | 0.685 · $0.104 |
+| | Opus 5.5 | 0.220 · $0.017 | **0.673** · $0.121 | 0.713 · $0.239 |
+
+The histories were saved as Claude Code session files. The prompt mentioned an earlier conversation but gave no path to the logs. `CLAUDE.md` files and auto memory were off, so the logs were the only history. Runs used cocomem 0.1.2 and Claude Code headless, with Sonnet 5.5 and Opus 5.5 at high effort. Section 18 of [specs/benchmark_plan.md](https://github.com/cocoindex-io/cocomem/blob/main/specs/benchmark_plan.md) has the 95% intervals, and the harness is in [`bench/longmemeval/`](https://github.com/cocoindex-io/cocomem/tree/main/bench/longmemeval). The [announcement post](https://cocoindex.io/blogs/cocomem/) walks through the results; its cost ratios are geometric means per question, which put cocomem at 0.5 to 0.8× the hinted agent's cost with Opus 5.5, while the ratios above use the medians in this table.
+
+</details>
 
 ## Get started
 
-You'll need Python 3.11 or later and macOS or Linux.
+You need Python 3.11 or later, on macOS or Linux.
 
 ```bash
 uv tool install cocomem
 cocomem init
 ```
 
-The setup walks you through choosing which session folders to index, connecting Claude Code or Codex, and optionally starting cocomem at login. It builds the index and starts a background process to keep it up to date. In a test with 2.2 GB of history (1,300 sessions), the first build took one to two minutes.
+`init` finds your agents' session folders, builds the index, starts a background process that keeps it current, and offers to connect Claude Code and Codex.
 
-Once your agent is connected, ask about earlier work in your usual prompt:
+Then ask about earlier work in your usual prompt:
 
-> Why did we add the retry logic in src/client.py?
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/ask-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/ask-light.svg">
+    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/ask-light.svg" alt="In Claude Code: the question Why did we add the retry logic in src/client.py? The agent runs cocomem search retry --file src/client.py, gets three hits, and answers that the merge queue dropped the first request when e2e ran cold, citing records 3f9a1c2b:212 and 3f9a1c2b:230." width="880"/>
+  </picture>
+</p>
 
-> What did we decide about the merge queue last week?
+The agent searches, finds the earlier session, and answers with the records it came from. You can run the same commands yourself.
 
-The agent can search for the earlier session and read the conversation around a result. You can also use the commands below yourself.
+## How it works
 
-## Why it helps
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/flow-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/flow-light.svg">
+    <img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/flow-light.svg" alt="Architecture: Claude Code and Codex session files are watched live, parsed by an adapter per agent and normalised into turns with secrets redacted, by one cocomem daemon, the only writer. It fills a SQLite store with sessions, events (FTS5), turns, file_touches, commands and links. The cocomem CLI and MCP server read it read-only for the agent." width="880"/>
+  </picture>
+</p>
 
-Claude Code and Codex save prompts, answers, tool calls, and tool results to disk. A new session doesn't automatically read that history. When a long conversation is compacted, the agent keeps a summary rather than all the earlier turns.
-
-cocomem makes those logs searchable, including the current session as it runs. The agent can recover details after compaction or look back at work from another session. Its setup also tells it to check your earlier instructions and preferences on the topic of a new request, such as “use pnpm” or “keep commits small.”
+- **One writer.** A background daemon watches the session folders, parses each file with an adapter for its agent, and writes rows to one SQLite database under `~/.cocomem`. It starts on first use and stops after three idle hours.
+- **Incremental.** Built on [CocoIndex](https://github.com/cocoindex-io/cocoindex): only files that changed are processed again, and the session that is running is indexed as it grows, so an agent can read its own earlier turns after a compaction.
+- **Plain text, labeled.** Every event keeps its kind: `prompt`, `answer`, `tool_call`, `tool_result`. Search ranks what people and agents said above tool output. Known secret formats are replaced with `[redacted]`; long tool output is cut at 4,000 characters, and `read --raw` still shows the original.
+- **Full-text search and SQL.** No embeddings, no vector database. FTS5 over the events, and read-only SQL over all six tables.
+- **Your agent's tools.** The CLI, an MCP server (`cocomem mcp`), a skill, and two Claude Code hooks: a brief at session start and a pointer after compaction.
 
 ## Search and read your history
 
-Commands use the project in your current directory. Add `--all` to search across projects. A project includes all worktrees and clones of the same Git repository.
-
-Start with a search, then read a result:
+Commands cover the project of your current directory. Add `--all` for every project. A project is one git repository, across all its worktrees and clones.
 
 ```bash
-cocomem search merge queue failed   # ranked results containing all three words
-cocomem read 3f9a1c2b:212           # a record and three records on either side
-cocomem read 3f9a1c2b               # a session overview and its list of turns
+cocomem search merge queue failed        # ranked hits; all words must match
+cocomem read 3f9a1c2b:212                # that record and three on each side
+cocomem read 3f9a1c2b                    # a session's header and its turns
+cocomem search '"exit code 137"'         # a phrase
+cocomem search retry --file src/client.py        # turns that touched this file
+cocomem search retention --kind prompt --sort newest   # what you said last about it
+cocomem search --instructions            # your prompts worded as rules
+cocomem sessions --file src/client.py    # which sessions changed this file
+cocomem brief                            # recent work, edited files, commands that work
+cocomem query "<SQL>"                    # read-only SQL; `cocomem describe` lists the tables
 ```
 
-Each result includes a session title, time, record kind (such as `prompt` or `tool_result`), and an address like `3f9a1c2b:212`. Pass that address to `cocomem read` to see the surrounding conversation.
+Every hit has an address, `<session>:<seq>`, a kind, a time and the session title. Your earlier prompts can hold instructions that still apply ("use pnpm", "keep commits small"); the brief and the skill tell the agent to check them on the topic of a new request. Everything else it finds is a record, not an order, and every result says which it is.
 
-Narrow a search by phrase, speaker, or file:
+## Your data
 
-```bash
-cocomem search '"exit code 137"'
-cocomem search mount_each --kind prompt,answer
-cocomem search retry --file src/client.py
-cocomem search retention --kind prompt --sort newest
-cocomem search --instructions   # prompts phrased as rules: always, never, prefer…
-```
-
-You can also browse sessions, get a brief, or query the index:
-
-```bash
-cocomem sessions                         # recent sessions in this project
-cocomem sessions --file src/client.py     # sessions that changed this file
-cocomem read 3f9a1c2b --turn 4            # read a particular turn
-cocomem brief                            # recent work, edited files, useful commands
-cocomem search '"exit code 137"' --count --by session
-cocomem describe                         # SQL tables, columns, and example queries
-cocomem query "<SQL>"                    # read-only SQL over the index
-```
-
-Agents can use these commands through their shell or the MCP server (`cocomem mcp`). New records usually appear in the index within a second or two.
-
-## Index follows sessions, on your machine
-
-The index follows your session files. If an agent deletes a session file, cocomem removes it from the index too. How far back you can search depends on the agent's retention settings, such as Claude Code's `cleanupPeriodDays`.
-
-cocomem indexes event text without summarizing it. It replaces known secret formats, such as API keys, tokens, and private keys, with `[redacted]`, and truncates long tool output to 4,000 characters. `cocomem read --raw` reads the complete, unredacted lines from the original log.
-
-To leave a folder, project, or session out of the index:
-
-```bash
-cocomem exclude add path '~/private/*'
-cocomem exclude add project <id>
-cocomem exclude add session <id>
-```
-
-Exclusions don't change the original session files. cocomem stores its data under `~/.cocomem` (or `$COCOMEM_DIR`), with access restricted to your user. Run `cocomem reindex` to discard and rebuild the index.
-
-<a id="the-users-words-count-other-text-is-a-record"></a>
-
-## How earlier instructions are used
-
-Your earlier prompts may contain decisions and preferences that still apply. cocomem's brief and agent skill tell the agent to search your prompts about a new request's topic, using `cocomem search <topic words> --kind prompt`. When your instructions conflict, the latest statement takes precedence. The agent decides how much further to look.
-
-Earlier agent answers and tool output are historical records, not instructions. Results are labeled by kind so the agent can distinguish your words from other text, including content copied from files and web pages. This reduces the risk of old text steering a new session, but doesn't eliminate it.
-
-## Benchmarks
-
-We tested Claude Code with and without cocomem on LongMemEval and BEAM, two benchmarks that ask questions about earlier conversations. Each question ran three times. The table shows the average score; higher is better. LongMemEval scores are correct answers out of 60. BEAM scores range from 0 to 1, with 100 questions at each history size.
-
-| Benchmark | Sonnet 5.5 alone | Sonnet 5.5 with cocomem | Opus 5.5 alone | Opus 5.5 with cocomem |
-|---|---|---|---|---|
-| LongMemEval V1-S (about 50 chat sessions of history) | 12.0 | 56.3 | 22.7 | 58.0 |
-| LongMemEval V1-M (10 times the history) | 11.7 | 54.0 | 22.3 | 57.3 |
-| BEAM 1M (conversations of about 1M tokens) | 0.28 | 0.69 | 0.31 | 0.74 |
-| BEAM 10M (conversations of about 10M tokens) | 0.18 | 0.59 | 0.22 | 0.67 |
-
-The conversation histories were saved as Claude Code session files. The prompt mentioned an earlier conversation but gave no path to the logs. `CLAUDE.md` files and auto memory were disabled, leaving the logs as the only history. These runs used cocomem 0.1.2; version 0.1.3 only changes how CocoIndex's usage events are tagged and turned off.
-
-Without cocomem, Claude Code looked at its history in at most a third of the runs, and almost never on BEAM. It answered the rest without the history. With cocomem installed, it looked in every run, which is also why those runs cost more.
-
-Compared with Claude Code told in the prompt where the raw logs are, cocomem cost 0.5 to 0.8 as much. With Opus 5.5 it scored about the same on three of the four benchmarks and 0.04 lower on BEAM 10M. With Sonnet 5.5 it scored the same on V1-S and lower on the other three, by the most on BEAM 10M (0.10).
-
-Section 18 of [specs/benchmark_plan.md](specs/benchmark_plan.md) has the full results, with 95% intervals and costs, and the harness is in [`bench/longmemeval/`](bench/longmemeval/). The [announcement post](https://cocoindex.io/blogs/cocomem/) walks through them. The approach follows [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory), which found that an agent searching its own raw event log beats or matches specialised memory systems.
+- **The index follows the source.** cocomem keeps no copy of your logs. When an agent deletes a session file, cocomem forgets that session, so each agent's own retention (Claude Code: `cleanupPeriodDays`) sets how far back you can search.
+- **Leave things out** with `cocomem exclude add path '~/private/*'`, `exclude add project <id>` or `exclude add session <id>`. The session files are never touched.
+- **Everything is under `~/.cocomem`**, readable only by you. `cocomem reindex` throws the index away and builds it again.
+- **Telemetry.** cocomem sends nothing of its own. CocoIndex sends a few anonymous usage events when the daemon starts; its [telemetry page](https://cocoindex.io/docs/about/telemetry/) says what they contain and how to turn them off.
 
 ## Manage your setup
 
 ```bash
-cocomem status                      # background process, sources, and index status
-cocomem doctor                      # check the setup for problems
+cocomem status | doctor                  # background process, sources, index; check the setup
 cocomem sources list|add|remove|enable|disable
-cocomem exclude add|remove|list
 cocomem install|uninstall claude-code|codex
 cocomem daemon status|stop|restart|install|uninstall
-cocomem reindex
 ```
 
-The background process starts on first use and stops after three idle hours. The next command starts it again and catches up with new logs in a few seconds. To run it as a login service, use `cocomem daemon install`.
-
-If you skipped agent setup during `init`, run `cocomem install claude-code` or `cocomem install codex` later.
+Not yet: Windows, Copilot Chat, Gemini CLI, opencode, Cursor.
 
 ## Development
 
@@ -147,15 +199,19 @@ uv run pytest               # about a minute; starts real daemons in temporary f
 uv run ruff check && uv run mypy src
 ```
 
-See [`specs/`](specs/) for the [proposal](specs/product_proposal.md), [design](specs/design.md), [testing plan](specs/testing_plan.md), and [observed log formats](specs/session_formats.md).
+See [`specs/`](https://github.com/cocoindex-io/cocomem/tree/main/specs) for the [proposal](https://github.com/cocoindex-io/cocomem/blob/main/specs/product_proposal.md), [design](https://github.com/cocoindex-io/cocomem/blob/main/specs/design.md), [testing plan](https://github.com/cocoindex-io/cocomem/blob/main/specs/testing_plan.md) and [observed log formats](https://github.com/cocoindex-io/cocomem/blob/main/specs/session_formats.md).
 
+<br/>
 
-## License
-
-Apache-2.0
+<p align="center">
+  <a href="https://github.com/cocoindex-io/cocomem" title="Star cocomem on GitHub"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/appreciate-star-dark.svg"><source media="(prefers-color-scheme: light)" srcset="./assets/appreciate-star-light.svg"><img src="https://raw.githubusercontent.com/cocoindex-io/cocomem/main/assets/appreciate-star-light.svg" alt="Appreciate a star if you like it: the cursor clicks the Star button for cocoindex-io/cocomem and the star fills." width="620"/></picture></a>
+</p>
 
 ## Community & Support
 - Discord: Join the community on [discord](https://discord.com/invite/zpA9S2DR7s)
 - Privacy: See the [telemetry](https://cocoindex.io/docs/about/telemetry/) docs for what anonymous usage data cocoindex collects and how to opt out.
 - Social: we are on [x](https://x.com/cocoindex_io).
-  
+
+## License
+
+Apache-2.0 · built with ❤️ on [CocoIndex](https://github.com/cocoindex-io/cocoindex)
