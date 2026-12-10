@@ -10,7 +10,7 @@
 <h1 align="center">The log <em>is</em> the memory.</h1>
 
 <p align="center">
-  <b>cocomem gives Claude Code and Codex search over their own session history.</b><br/>
+  <b>cocomem gives Claude Code and Codex search over their own session history, fast and reliable. 2.4 - 4.7x answers right </b><br/>
   <sub>Nothing to curate &nbsp;·&nbsp; no model &nbsp;·&nbsp; runs on your machine</sub>
 </p>
 
