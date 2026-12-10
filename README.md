@@ -1,4 +1,8 @@
-<!-- Figures are served from cocoindex-io/blobs (public/github/cocomem); the generator is in its _diagrams-src/cocomem-readme. -->
+<!-- Figures are served from cocoindex-io/blobs (public/github/cocomem); the generator is in its _diagrams-src/cocomem-readme. The logo is assets/cocomem-logo.svg, served from the same place. -->
+<p align="center">
+  <img src="https://cocoindex.io/blobs/github/cocomem/cocomem-logo.svg" alt="cocomem: coco in a space helmet" width="140"/>
+</p>
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://cocoindex.io/blobs/github/cocomem/cover-dark.svg">
