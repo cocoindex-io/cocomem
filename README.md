@@ -29,6 +29,7 @@
   <img alt="python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-44403c?style=flat-square&labelColor=1c1917"/>
   <a href="https://opensource.org/licenses/Apache-2.0"><img alt="license Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-44403c?style=flat-square&labelColor=1c1917"/></a>
   <a href="https://discord.com/invite/zpA9S2DR7s"><img alt="discord" src="https://img.shields.io/discord/1314801574169673738?style=flat-square&labelColor=1c1917&color=44403c&label=discord"/></a>
+  <a href="https://glama.ai/mcp/servers/cocoindex-io/cocomem"><img alt="MCP server on Glama" src="https://img.shields.io/badge/MCP-Glama-44403c?style=flat-square&amp;labelColor=1c1917"/></a>
 </p>
 
 <p align="center">
