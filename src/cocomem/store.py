@@ -20,7 +20,6 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from pathlib import Path, PurePath
 from typing import Any
 from urllib.parse import quote as _uri_quote
 
@@ -1561,21 +1560,20 @@ def _turn_summaries(
 
 
 def _raw_lines(header: SessionHeader, first: int, last: int) -> list[tuple[int, str]]:
-    """Lines of the session file itself. Uses no row of the store but the file's path."""
-    path = Path(header.raw_path)
+    """Lines of the session file itself, or of the session as its agent's database holds it.
+    Uses no row of the store but the session's ``raw_path``."""
+    where = header.raw_path
     try:
-        data = path.read_bytes()
+        text = adapters.read_session_text(header.agent, where)
     except OSError as e:
         raise RawFileMissing(
             f"The session file of {header.short_id} cannot be read; it may have been deleted "
-            f"or moved: {path} ({e.strerror or e})"
+            f"or moved: {where} ({e.strerror or e})"
         ) from e
-    try:
-        text = adapters.adapter_for(header.agent).decode(PurePath(header.raw_path), data)
     except Exception as e:  # noqa: BLE001 - whatever a decoder raises, the file is unreadable
         raise RawFileUnreadable(
             f"The session file of {header.short_id} cannot be decoded; it may be damaged "
-            f"or still being written: {path} ({type(e).__name__}: {one_line(str(e), 200)})"
+            f"or still being written: {where} ({type(e).__name__}: {one_line(str(e), 200)})"
         ) from e
     lines: list[tuple[int, str]] = read_raw_lines(text, first, last)
     return lines

@@ -45,10 +45,11 @@ from builders import (
     session_rows,
 )
 from cocomem.identity import resolve_checkout
-from cocomem.model import Checkout, EventRow, SessionRows
-from cocomem.normalize import ECHO_PLACEHOLDER, command_program, relative_path
+from cocomem.model import Checkout, EventRow, RawBlock, RawRecord, RawSession, SessionRows
+from cocomem.normalize import ECHO_PLACEHOLDER, command_program, normalize, relative_path
 from cocomem.paths import Paths
 from cocomem.redact import redact
+from cocomem.settings import SourceSpec
 
 OMITTED = "[cocomem output omitted]"
 
@@ -1275,3 +1276,94 @@ def test_files_a_git_command_changed_are_not_edits(command: str, via: str) -> No
     from cocomem.normalize import moves_files_with_git
 
     assert moves_files_with_git(command) == (via == "git")
+
+
+# --- the agent-neutral fields of a tool call ------------------------------------------------
+
+
+def _neutral_rows(blocks_by_record: list[list[RawBlock]]) -> SessionRows:
+    raw = RawSession(session_id="s-neutral", cwd="/repo")
+    for seq, blocks in enumerate(blocks_by_record):
+        raw.records.append(RawRecord(seq=seq, ts=None, blocks=blocks))
+    checkout = Checkout(project_id="p", project_name="repo", checkout_root="/repo")
+    src = SourceSpec(name="other", agent="gemini-cli", root="/x")
+    return normalize(raw, checkout, src, "/x/s.json", False)
+
+
+def test_shell_command_and_file_ops_of_any_agent() -> None:
+    rows = _neutral_rows(
+        [
+            [RawBlock(kind="prompt", text="Fix it.")],
+            [
+                RawBlock(
+                    kind="tool_call",
+                    text="pytest -q",
+                    tool="run_shell_command",
+                    tool_call_id="c1",
+                    tool_input={"command": "pytest -q"},
+                    shell_command="pytest -q",
+                ),
+                RawBlock(
+                    kind="tool_call",
+                    text="src/a.py",
+                    tool="replace",
+                    tool_call_id="c2",
+                    file_ops=[("src/a.py", "edit"), ("/repo/b.py", "read")],
+                ),
+                # A Bash-named tool of another agent is not a shell call unless it says so.
+                RawBlock(
+                    kind="tool_call",
+                    text="x",
+                    tool="Bash",
+                    tool_call_id="c3",
+                    tool_input={"command": "ls"},
+                    shell_command=None,
+                ),
+            ],
+            [
+                RawBlock(kind="tool_result", text="1 passed", tool_call_id="c1"),
+                RawBlock(kind="tool_result", text="error", tool_call_id="c2", is_error=True),
+            ],
+        ]
+    )
+    assert [(c.command, c.program, c.ok) for c in rows.commands] == [
+        ("pytest -q", "pytest", 1),
+        ("ls", "ls", None),  # a tool named Bash keeps the Claude Code rule
+    ]
+    assert [(f.path, f.op, f.ok) for f in rows.file_touches] == [
+        ("src/a.py", "edit", 0),
+        ("b.py", "read", 0),
+    ]
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "mcp__cocomem__search",
+        "mcp_cocomem_search",
+        "cocomem_read",
+        "cocomem__sessions",
+        "cocomem-brief",
+    ],
+)
+def test_cocomem_tools_of_every_agent_are_echoes(tool: str) -> None:
+    rows = _neutral_rows(
+        [
+            [RawBlock(kind="prompt", text="What did we do?")],
+            [RawBlock(kind="tool_call", text="{}", tool=tool, tool_call_id="c1")],
+            [RawBlock(kind="tool_result", text="an older session's text", tool_call_id="c1")],
+        ]
+    )
+    assert [e.text for e in rows.events if e.kind == "tool_result"] == [OMITTED]
+
+
+@pytest.mark.parametrize("tool", ["search", "mcp_other_search", "cocomemsearch", "my_cocomem_x"])
+def test_other_tools_are_not_echoes(tool: str) -> None:
+    rows = _neutral_rows(
+        [
+            [RawBlock(kind="prompt", text="Look.")],
+            [RawBlock(kind="tool_call", text="{}", tool=tool, tool_call_id="c1")],
+            [RawBlock(kind="tool_result", text="kept", tool_call_id="c1")],
+        ]
+    )
+    assert [e.text for e in rows.events if e.kind == "tool_result"] == ["kept"]

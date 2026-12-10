@@ -73,7 +73,7 @@ def col(doc: str) -> Any:
 class SessionRow:
     source: str = col("Source name from settings.yml")
     session_id: str = col("Session id; unique within a source")
-    agent: str = col("'claude-code' or 'codex'")
+    agent: str = col("'claude-code', 'codex', 'gemini-cli', 'opencode', 'cursor' or 'copilot-chat'")
     parent_session_id: str | None = col("Set for a subagent transcript")
     agent_name: str | None = col("Name the agent recorded for itself, when present")
     started_by: str | None = col(
@@ -94,7 +94,10 @@ class SessionRow:
     n_tool_calls: int = col("tool_call events")
     n_unknown_records: int = col("Records of a type the adapter does not know")
     n_bad_lines: int = col("Complete lines that are not a JSON object")
-    raw_path: str = col("Absolute path of the session file")
+    raw_path: str = col(
+        "Absolute path of the session file; for a session read from an agent's database, "
+        "the database path, '#' and the session id"
+    )
     raw_compressed: int = col("1 when the file is zstd-compressed")
 
 
@@ -205,6 +208,13 @@ class RawBlock:
     # On a tool_result: files the log says the shell command changed, as (absolute path, op).
     shell_changes: list[tuple[str, str]] | None = None
     ok: bool | None = None  # for file_change: whether the log says it was applied
+    # On a tool_call, what the call does in a form that does not depend on the agent's tool
+    # names. An adapter sets them for the tools of its agent; a Claude Code call leaves them
+    # unset and its tool name decides. ``shell_command``: the command line a shell tool ran.
+    # ``file_ops``: the files a file tool read or changed, as (path, op); a relative path is
+    # resolved against the session's working directory.
+    shell_command: str | None = None
+    file_ops: list[tuple[str, str]] | None = None
 
 
 @dataclass

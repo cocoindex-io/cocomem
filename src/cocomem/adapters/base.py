@@ -1,29 +1,54 @@
-"""The adapter protocol, and the line rules both adapters share."""
+"""The adapter protocols, and the line rules the adapters share."""
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+import sqlite3
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from cocomem.model import KIND_AGENT_MESSAGE, KIND_INJECTED, RawSession
 
 
-class Adapter(Protocol):
-    """Turns one session file of one agent into a ``RawSession``.
-
-    ``parse`` is a pure function of the path and the bytes. Its source is covered by the
-    pipeline's ingest fingerprint, so a change here runs every session again.
-    """
+class _Reader(Protocol):
+    """What every adapter has: where its sessions are, and how one session's text is read."""
 
     agent: str
 
     def default_roots(self) -> list[Path]:
         """Source roots that exist on this machine. Used by discovery."""
         ...
+
+    def decode(self, rel_path: PurePath, data: bytes) -> bytes:
+        """The text bytes of a session file, given the bytes on disk.
+
+        The text is JSON Lines: one record per line, each line ending with a newline. Line
+        ``n`` is the record of ``seq`` ``n``, and ``read --raw`` shows these lines. An
+        adapter whose agent writes another form (a whole JSON document, a database) turns
+        it into such lines here, or when it exports a session.
+        """
+        ...
+
+    def parse(self, rel_path: PurePath, data: bytes, path: Path | None = None) -> RawSession:
+        """Parse one session. ``data`` is the bytes on disk; ``parse`` decodes them.
+
+        ``path`` is the absolute path the bytes came from, when known. Only an adapter
+        whose log leaves something out reads a side file next to it (the project folder
+        a Gemini CLI or VS Code folder stands for); it must parse without one.
+        """
+        ...
+
+
+class Adapter(_Reader, Protocol):
+    """Turns one session file of one agent into a ``RawSession``.
+
+    A source root is a folder, and each session is a file under it. ``parse`` is a pure
+    function of the path and the bytes. Its source is covered by the pipeline's ingest
+    fingerprint, so a change here runs every session again.
+    """
 
     def is_dir_included(self, rel_dir: PurePath) -> bool:
         """Whether to walk into a folder under a source root."""
@@ -40,13 +65,49 @@ class Adapter(Protocol):
         """Sort key among files with the same session id. The smallest is indexed."""
         ...
 
-    def decode(self, rel_path: PurePath, data: bytes) -> bytes:
-        """The text bytes of a session file, given the bytes on disk (decompression)."""
+
+@runtime_checkable
+class DatabaseAdapter(_Reader, Protocol):
+    """Reads the sessions of an agent that keeps all of them in one SQLite database.
+
+    A source root is the database file. ``export_session`` writes one session out as JSON
+    Lines, and ``decode`` and ``parse`` take that text, with ``PurePath(session_id)`` as
+    the relative path. The database belongs to the agent, which may write to it at any
+    time: open it read-only (see :func:`open_database`) and never change it.
+    """
+
+    def list_sessions(self, db: Path) -> dict[str, str]:
+        """Every session in the database, with a version of each: a text that changes
+        whenever anything the export of the session holds changes. Cheap: it is run each
+        time the database changes."""
         ...
 
-    def parse(self, rel_path: PurePath, data: bytes) -> RawSession:
-        """Parse one session file. ``data`` is the bytes on disk; ``parse`` decodes them."""
+    def export_session(self, db: Path, session_id: str) -> bytes | None:
+        """The session as JSON Lines, or None when the database has no such session."""
         ...
+
+
+AnyAdapter = Adapter | DatabaseAdapter
+
+
+def open_database(db: Path, *, timeout_s: float = 5.0) -> sqlite3.Connection:
+    """A read-only connection to an agent's SQLite database.
+
+    Read-only, not immutable: the agent writes to the database while cocomem reads it, and
+    an immutable connection would not see what is in its write-ahead log.
+    """
+    uri = f"{db.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=timeout_s, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def jsonl(records: Iterable[Any]) -> bytes:
+    """JSON Lines text of the records: one compact JSON value per line."""
+    return b"".join(
+        json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        for record in records
+    )
 
 
 class DecodeError(ValueError):

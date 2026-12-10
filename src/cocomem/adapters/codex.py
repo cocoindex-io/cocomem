@@ -123,7 +123,7 @@ class CodexAdapter:
         except zstandard.ZstdError as e:
             raise DecodeError(f"{rel_path}: not a valid zstd file: {e}") from e
 
-    def parse(self, rel_path: PurePath, data: bytes) -> RawSession:
+    def parse(self, rel_path: PurePath, data: bytes, path: Path | None = None) -> RawSession:
         session_id = self.session_id(rel_path)
         if session_id is None:
             raise ValueError(f"not a Codex session file: {rel_path}")

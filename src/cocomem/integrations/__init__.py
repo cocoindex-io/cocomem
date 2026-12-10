@@ -6,7 +6,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from cocomem.integrations import claude_code, codex
+from cocomem.integrations import (
+    claude_code,
+    codex,
+    copilot_chat,
+    cursor,
+    gemini_cli,
+    opencode,
+)
 from cocomem.integrations._files import IntegrationError
 from cocomem.settings import Settings, expand
 
@@ -14,6 +21,10 @@ __all__ = ["AGENTS", "IntegrationError", "Target", "target_of", "targets"]
 
 
 class _Integration(Protocol):
+    def folder_for_root(self, root: Path, /) -> Path:
+        """The folder of the agent's configuration that goes with a source root."""
+        ...
+
     def install(self, folder: Path, /) -> list[str]: ...
 
     def uninstall(self, folder: Path, /) -> list[str]: ...
@@ -21,12 +32,21 @@ class _Integration(Protocol):
     def is_installed(self, folder: Path, /) -> bool: ...
 
 
-AGENTS: dict[str, _Integration] = {"claude-code": claude_code, "codex": codex}
+AGENTS: dict[str, _Integration] = {
+    "claude-code": claude_code,
+    "codex": codex,
+    "gemini-cli": gemini_cli,
+    "opencode": opencode,
+    "cursor": cursor,
+    "copilot-chat": copilot_chat,
+}
 
 
 @dataclass(frozen=True)
 class Target:
-    """Where one agent reads its configuration: a Claude Code profile, or the Codex home."""
+    """Where one agent reads its configuration: a Claude Code profile, the Codex home, the
+    Gemini CLI home, the opencode configuration folder, the Cursor home, or a VS Code user
+    folder."""
 
     agent: str
     folder: Path
@@ -43,9 +63,7 @@ class Target:
 
 def target_of(agent: str, root: str) -> Target:
     """The integration target of a source, from its agent and its root folder."""
-    folder = expand(root)
-    # A Claude Code source is a profile's ``projects`` folder; a Codex source is the home.
-    return Target(agent, folder.parent if agent == "claude-code" else folder)
+    return Target(agent, AGENTS[agent].folder_for_root(expand(root)))
 
 
 def targets(settings: Settings, agent: str | None = None) -> list[Target]:

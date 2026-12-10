@@ -1,0 +1,45 @@
+{
+  "version": 3,
+  "sessionId": "22222222-3333-4444-8555-666666666666",
+  "creationDate": 1767351600000,
+  "requesterUsername": "dev",
+  "responderUsername": "GitHub Copilot",
+  "initialLocation": "panel",
+  "requests": [
+    {
+      "requestId": "request_a",
+      "timestamp": 1767351601000,
+      "message": {
+        "text": "Explain the cache",
+        "parts": []
+      },
+      "variableData": {
+        "variables": []
+      },
+      "modelId": "copilot/claude-sonnet-4",
+      "response": [
+        {
+          "value": "The cache keeps the last 100 entries.",
+          "isTrusted": false
+        }
+      ]
+    },
+    {
+      "requestId": "request_b",
+      "timestamp": 1767351602000,
+      "isSystemInitiated": true,
+      "message": {
+        "text": "Summarize this conversation",
+        "parts": []
+      },
+      "response": [
+        {
+          "kind": "markdownContent",
+          "content": {
+            "value": "Summary: cache size."
+          }
+        }
+      ]
+    }
+  ]
+}
