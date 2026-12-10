@@ -64,6 +64,11 @@ _TURN_START_KINDS = (KIND_PROMPT, KIND_TASK)
 # not on a parsed command, so it also finds a command inside a quoted string of a script.
 _ECHO_RE = re.compile(r"(?<![\w.-])cocomem\s+(search|read|sessions|query|brief|describe)\b")
 _ECHO_TOOL_PREFIX = "mcp__cocomem__"
+# The name a cocomem MCP tool has in the log of an agent that names MCP tools its own way:
+# `mcp_cocomem_search` (Gemini CLI, Cursor), `cocomem_search` (opencode), and the like.
+_ECHO_TOOL_RE = re.compile(
+    r"(?:mcp_{1,2})?cocomem(?:__|[_.:-])(?:search|read|sessions|query|describe|brief)"
+)
 
 _FILE_TOOL_OPS = {
     "Read": OP_READ,
@@ -161,10 +166,31 @@ def moves_files_with_git(command: str) -> bool:
     return any(_GIT_MOVES_FILES.match(part) for part in parts)
 
 
-def _command_text(call: RawBlock) -> str:
-    """The shell command of a tool call, or an empty string when it is not a shell call."""
+def _shell_command(call: RawBlock) -> str | None:
+    """The command line of a call to a shell tool, or None for any other call.
+
+    An adapter names it in ``shell_command``; a Claude Code ``Bash`` call has it in its
+    input.
+    """
+    if call.shell_command is not None:
+        return call.shell_command
     command = (call.tool_input or {}).get("command")
-    return command if isinstance(command, str) else ""
+    return command if call.tool == "Bash" and isinstance(command, str) else None
+
+
+def _file_ops(call: RawBlock) -> list[tuple[str, str]]:
+    """The files a call to a file tool read or changed, as (path, op).
+
+    An adapter names them in ``file_ops``; a Claude Code call is known by its tool name.
+    """
+    if call.file_ops is not None:
+        return call.file_ops
+    op = _FILE_TOOL_OPS.get(call.tool or "")
+    if op is None:
+        return []
+    tool_input = call.tool_input or {}
+    path = tool_input.get("file_path", tool_input.get("notebook_path"))
+    return [(path, op)] if isinstance(path, str) and path else []
 
 
 @dataclass(frozen=True)
@@ -284,7 +310,7 @@ def normalize(
                     found = list(_result_links(text, call.block if call is not None else None))
                 # A file the shell command changed is a touch of the call, not of its output.
                 if block.shell_changes:
-                    shell_command = _command_text(call.block) if call is not None else ""
+                    shell_command = (_shell_command(call.block) if call is not None else None) or ""
                     via = VIA_GIT if moves_files_with_git(shell_command) else VIA_SHELL
                     for path, op in block.shell_changes:
                         touch(path, op, 1, via, call.at if call is not None else here)
@@ -321,21 +347,17 @@ def normalize(
                 n_tool_calls += 1
                 if current is not None:
                     current.n_tool_calls += 1
-                tool_input = block.tool_input or {}
                 failed = (
                     result_failed.get(block.tool_call_id)
                     if block.tool_call_id is not None
                     else None
                 )
                 ok = None if failed is None else int(not failed)
-                file_op = _FILE_TOOL_OPS.get(tool or "")
-                if file_op is not None:
-                    file_path = tool_input.get("file_path", tool_input.get("notebook_path"))
-                    if isinstance(file_path, str) and file_path:
-                        touch(file_path, file_op, ok, VIA_TOOL, here)
-                command = tool_input.get("command")
-                if tool == "Bash" and isinstance(command, str):
-                    # The event text of a Bash call is its command, already redacted.
+                for file_path, file_op in _file_ops(block):
+                    touch(file_path, file_op, ok, VIA_TOOL, here)
+                command = _shell_command(block)
+                if command is not None:
+                    # The event text of a shell call is often its command, already redacted.
                     safe_command = redacted if command == text else redact(command)
                     commands.append(
                         CommandRow(
@@ -442,7 +464,9 @@ def _starts_turn(record: RawRecord) -> bool:
 
 def is_cocomem_call(call: RawBlock) -> bool:
     """Whether a tool call is to cocomem itself: its MCP tools, or a cocomem read command."""
-    if call.tool is not None and call.tool.startswith(_ECHO_TOOL_PREFIX):
+    if call.tool is not None and (
+        call.tool.startswith(_ECHO_TOOL_PREFIX) or _ECHO_TOOL_RE.fullmatch(call.tool)
+    ):
         return True
     return any("cocomem" in text and _ECHO_RE.search(text) for text in _input_texts(call))
 

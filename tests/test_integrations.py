@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from cocomem.integrations import IntegrationError, claude_code, codex
+from cocomem.integrations import IntegrationError, _files, claude_code, codex
 
 
 def test_skill_at_the_repository_root_is_the_installed_one() -> None:
@@ -140,7 +140,7 @@ def test_codex_passes_the_usage_event_settings_to_the_mcp_server(tmp_path: Path)
 def test_install_codex_updates_the_block_of_an_earlier_version(tmp_path: Path) -> None:
     home = tmp_path / ".codex"
     home.mkdir()
-    (home / "AGENTS.md").write_text(codex._MD_BLOCK)
+    (home / "AGENTS.md").write_text(_files.MD_SECTION)
     earlier = codex._EARLIER_TOML_BLOCKS[0]
     (home / "config.toml").write_text('model = "x"\n\n' + earlier + '\n[other]\nkey = "y"\n')
 
@@ -322,8 +322,8 @@ def test_codex_block_that_lost_a_marker_is_not_doubled_or_cut(tmp_path: Path, lo
     (home / "AGENTS.md").write_text("# Rules\n")
     codex.install(home)
     marker = {
-        "start": (codex._TOML_START, codex._MD_START),
-        "end": (codex._TOML_END, codex._MD_END),
+        "start": (codex._TOML_START, _files.MD_START),
+        "end": (codex._TOML_END, _files.MD_END),
     }
     for name, mark in zip(("config.toml", "AGENTS.md"), marker[lost], strict=True):
         file = home / name

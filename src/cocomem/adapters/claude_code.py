@@ -156,7 +156,7 @@ class ClaudeCodeAdapter:
     def decode(self, rel_path: PurePath, data: bytes) -> bytes:
         return data
 
-    def parse(self, rel_path: PurePath, data: bytes) -> RawSession:
+    def parse(self, rel_path: PurePath, data: bytes, path: Path | None = None) -> RawSession:
         session_id = self.session_id(rel_path)
         if session_id is None:
             raise ValueError(f"not a Claude Code session file: {rel_path}")

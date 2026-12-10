@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path, PurePath
 
-from cocomem import discovery, ingest, integrations, schema
+from cocomem import adapters, discovery, ingest, integrations, schema
 from cocomem.adapters import all_adapters, base
 from cocomem.adapters.base import Adapter
 from cocomem.paths import Paths
@@ -58,11 +58,22 @@ def run_checks(paths: Paths) -> tuple[bool, str]:
     if not specs:
         bad("no source is enabled; run: cocomem init")
     for spec in specs:
-        if not Path(spec.root).is_dir():
+        adapter = all_adapters()[spec.agent]  # the settings admit only known agents
+        if isinstance(adapter, base.DatabaseAdapter):
+            if not Path(spec.root).is_file():
+                bad(f"source {spec.name}: {spec.root} is not a file")
+                continue
+        elif not Path(spec.root).is_dir():
             bad(f"source {spec.name}: {spec.root} is not a directory")
             continue
-        adapter = all_adapters()[spec.agent]  # the settings admit only known agents
-        n = len({sid for _rel, sid in discovery.iter_session_files(adapter, Path(spec.root))})
+        if isinstance(adapter, base.DatabaseAdapter):
+            try:
+                n = len(adapter.list_sessions(Path(spec.root)))
+            except Exception as e:  # noqa: BLE001 - whatever the database gives, report it
+                bad(f"source {spec.name}: {spec.root} cannot be read: {type(e).__name__}: {e}")
+                continue
+        else:
+            n = len(discovery.session_ids(adapter, Path(spec.root)))
         good(f"source {spec.name}: {n:,} sessions in {spec.root}")
         several = discovery.sessions_with_several_files(spec)
         odd = {sid: files for sid, files in several.items() if not _is_known_pair(files)}
@@ -147,11 +158,12 @@ def _check_store(paths: Paths, good: Report, warn: Report, bad: Report) -> None:
             ).fetchone()
             if unknown:
                 row = conn.execute(
-                    "SELECT raw_path FROM sessions ORDER BY n_unknown_records DESC LIMIT 1"
+                    "SELECT agent, raw_path FROM sessions ORDER BY n_unknown_records DESC LIMIT 1"
                 ).fetchone()
                 warn(
                     f"{unknown:,} records have a type cocomem does not know; the agent's format "
-                    f"may have changed. Inspect one with: cocomem doctor --file '{row[0]}'"
+                    "may have changed. Inspect one with: "
+                    f"cocomem doctor --agent {row[0]} --file '{row[1]}'"
                 )
             if bad_lines:
                 warn(f"{bad_lines:,} lines in session files are not JSON objects")
@@ -185,18 +197,39 @@ def _relative_to_source(adapter: Adapter, path: Path) -> PurePath | None:
 def inspect_file(path: Path, agent: str) -> str:
     """Parse one session file and show its record types and the rows it would give.
 
-    The rows are those the pipeline would write for the file, with no exclusion applied.
+    For an agent that keeps its sessions in a database, ``path`` is the database, ``#``
+    and the session id. The rows are those the pipeline would write for the session, with
+    no exclusion applied.
     """
     adapter = all_adapters().get(agent)
     if adapter is None:
         raise InspectError(f"The agent must be one of: {', '.join(all_adapters())}.")
-    rel = _relative_to_source(adapter, path)
-    if rel is None:
-        raise InspectError(f"{path} is not a {agent} session file.")
-    try:
-        data = path.read_bytes()
-    except OSError as e:
-        raise InspectError(f"{path} cannot be read: {e.strerror or e}") from e
+    raw_path: str | None = None
+    if isinstance(adapter, base.DatabaseAdapter):
+        db_text, _, session_id = str(path).rpartition("#")
+        if not db_text or not session_id:
+            raise InspectError(
+                f"{agent} keeps its sessions in a database: give --file <database>#<session id>."
+            )
+        path = Path(db_text)
+        rel = PurePath(session_id)
+        try:
+            exported = adapter.export_session(path, session_id) if path.is_file() else None
+        except Exception as e:  # noqa: BLE001 - whatever the database gives, it cannot be read
+            raise InspectError(f"{path} cannot be read: {type(e).__name__}: {e}") from e
+        if exported is None:
+            raise InspectError(f"{path} has no {agent} session {session_id}.")
+        data = exported
+        raw_path = adapters.database_raw_path(path, session_id)
+    else:
+        file_rel = _relative_to_source(adapter, path)
+        if file_rel is None:
+            raise InspectError(f"{path} is not a {agent} session file.")
+        rel = file_rel
+        try:
+            data = path.read_bytes()
+        except OSError as e:
+            raise InspectError(f"{path} cannot be read: {e.strerror or e}") from e
     try:
         text = adapter.decode(rel, data)
     except base.DecodeError as e:
@@ -207,15 +240,17 @@ def inspect_file(path: Path, agent: str) -> str:
             types["<blank line>" if line.blank else "<not a JSON object>"] += 1
             continue
         kind = str(line.obj.get("type"))
-        payload = line.obj.get("payload")
-        if isinstance(payload, dict) and payload.get("type"):
-            kind += f" / {payload['type']}"
+        for inner in ("payload", "data"):  # where Codex and opencode put a record's subtype
+            value = line.obj.get(inner)
+            if isinstance(value, dict) and value.get("type"):
+                kind += f" / {value['type']}"
+                break
         types[kind] += 1
-    out = [f"{path}", "", "record types:"]
+    out = [raw_path or f"{path}", "", "record types:"]
     out += [f"  {n:>7,}  {t}" for t, n in types.most_common()]
 
     src = SourceSpec(name="doctor", agent=agent, root=str(path.parent))
-    rows = ingest.session_rows(rel, path, data, src, ExcludeSpec())
+    rows = ingest.session_rows(rel, path.absolute(), data, src, ExcludeSpec(), raw_path)
     if rows is None:
         return "\n".join([*out, "", "rows: none; the file holds no conversation"])
     kinds = Counter(e.kind for e in rows.events)

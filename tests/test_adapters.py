@@ -98,8 +98,14 @@ def test_fixture_files_match_builders(tmp_path: Path) -> None:
         assert codex.decode(PurePath(rel), (fixtures / rel).read_bytes()) == expected, rel
 
 
-def test_registry_has_both_agents() -> None:
-    assert set(all_adapters()) == {"claude-code", "codex"}
+def test_registry_has_every_agent() -> None:
+    assert set(all_adapters()) == {
+        "claude-code",
+        "codex",
+        "gemini-cli",
+        "opencode",
+        "cursor",
+    }
     assert isinstance(adapter_for("claude-code"), ClaudeCodeAdapter)
     assert isinstance(adapter_for("codex"), CodexAdapter)
 

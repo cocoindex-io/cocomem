@@ -29,6 +29,9 @@ from cocomem.settings import (
 if TYPE_CHECKING:
     from cocomem.daemon import protocol
 
+# The agents cocomem knows; the settings admit only these.
+AGENT_HELP = "claude-code, codex, gemini-cli, opencode or cursor."
+
 app = typer.Typer(
     name="cocomem",
     help="Search the session history of your coding agents.",
@@ -246,7 +249,7 @@ def sessions(
     until: Annotated[str | None, typer.Option()] = None,
     branch: Annotated[str | None, typer.Option()] = None,
     file: Annotated[str | None, typer.Option(help="Sessions that touched this file.")] = None,
-    agent: Annotated[str | None, typer.Option(help="claude-code or codex.")] = None,
+    agent: Annotated[str | None, typer.Option(help=AGENT_HELP)] = None,
     started_by: Annotated[
         str | None,
         typer.Option(help="user or agent: who started the session, when the log says."),
@@ -347,27 +350,24 @@ def init(
     paths = _paths()
     interactive = sys.stdin.isatty() and sys.stdout.isatty() and not yes
     found = discovery.discover()
-    supported = [f for f in found if f.supported]
     current: Settings | None = None
     if is_set_up(paths):
         current = _settings(paths)
 
     typer.echo("Agent sessions found on this machine:")
     for f in found:
-        mark = "x" if f.supported else " "
-        count = f"{f.n_sessions:>6,} sessions" if f.supported else f.note or ""
-        typer.echo(f"  [{mark}] {f.agent:<12} {f.root:<44} {count}")
-        if f.supported and f.note:
+        typer.echo(f"  [x] {f.agent:<12} {f.root:<44} {f.n_sessions:>6,} sessions")
+        if f.note:
             typer.echo(f"      {f.note}")
-    if not supported and not (current and current.sources):
-        typer.echo("\nNo Claude Code or Codex sessions were found. Nothing to index.", err=True)
+    if not found and not (current and current.sources):
+        typer.echo("\nNo sessions of a supported agent were found. Nothing to index.", err=True)
         raise typer.Exit(ops.EXIT_ERROR)
 
     # A source that is set up already is found again by its real path, however its root is
     # written. The others are new: each gets a name that no source has.
     sources: list[Source] = list(current.sources) if current else []
     set_up: dict[str, Source] = {}  # found root -> the source that has it
-    for f in supported:
+    for f in found:
         real = f.source().real_root()
         same = [s for s in sources if s.real_root() == real]
         if same:
@@ -384,17 +384,17 @@ def init(
                     value=f.root,
                     checked=(f.root in enabled_before) if current else True,
                 )
-                for f in supported
+                for f in found
             ],
         ).ask()
         if picked is None:
             raise typer.Exit(ops.EXIT_ERROR)
         selected = set(picked)
     else:
-        selected = enabled_before if current else {f.root for f in supported}
+        selected = enabled_before if current else {f.root for f in found}
 
     names = {s.name for s in sources}
-    for f in supported:
+    for f in found:
         source = set_up.get(f.root)
         if source is None:
             source = f.source()
@@ -503,10 +503,13 @@ def _install_agents(settings: Settings) -> None:
 
 @app.command()
 def install(
-    agent: Annotated[str, typer.Argument(help="claude-code or codex.")],
+    agent: Annotated[str, typer.Argument(help=AGENT_HELP)],
     profile: Annotated[
         list[Path] | None,
-        typer.Option(help="A Claude Code profile folder, or the Codex home. Repeatable."),
+        typer.Option(
+            help="The agent's configuration folder: a Claude Code profile, the Codex or Gemini "
+            "CLI home, the opencode configuration folder, or the Cursor home. Repeatable."
+        ),
     ] = None,
 ) -> None:
     """Add the cocomem skill, hooks or MCP entry to an agent's configuration."""
@@ -515,7 +518,7 @@ def install(
 
 @app.command()
 def uninstall(
-    agent: Annotated[str, typer.Argument(help="claude-code or codex.")],
+    agent: Annotated[str, typer.Argument(help=AGENT_HELP)],
     profile: Annotated[list[Path] | None, typer.Option(help="Repeatable.")] = None,
 ) -> None:
     """Remove what `cocomem install` added."""
@@ -558,8 +561,15 @@ def sources_list() -> None:
 @sources_app.command("add")
 def sources_add(
     name: Annotated[str, typer.Argument(help="A short name.")],
-    agent: Annotated[str, typer.Argument(help="claude-code or codex.")],
-    root: Annotated[str, typer.Argument(help="A profile's projects folder, or the Codex home.")],
+    agent: Annotated[str, typer.Argument(help=AGENT_HELP)],
+    root: Annotated[
+        str,
+        typer.Argument(
+            help="Where the agent keeps its sessions: a Claude Code profile's projects folder, "
+            "the Codex home, the Gemini CLI tmp folder, or the database of opencode or "
+            "Cursor."
+        ),
+    ],
 ) -> None:
     """Add a source."""
     paths = _paths()
@@ -733,7 +743,12 @@ def doctor(
     file: Annotated[
         Path | None, typer.Option(help="Parse one session file and show what it would give.")
     ] = None,
-    agent: Annotated[str, typer.Option(help="The agent of --file.")] = "claude-code",
+    agent: Annotated[
+        str,
+        typer.Option(
+            help="The agent of --file. For opencode and Cursor, --file is <database>#<session id>."
+        ),
+    ] = "claude-code",
 ) -> None:
     """Check the setup and report problems."""
     from cocomem import doctor as doctor_mod

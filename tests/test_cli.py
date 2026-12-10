@@ -77,7 +77,7 @@ def test_discovery(cocomem_home: Paths) -> None:
     (home / ".claude-y").symlink_to(home / ".claude-x")
     builders.write_jsonl(builders.codex_session_path(home / ".codex"), builders.sample_codex())
 
-    found = [f for f in discovery.discover() if f.supported]
+    found = discovery.discover()
     assert sorted((f.agent, f.name, f.n_sessions) for f in found) == [
         ("claude-code", "claude", 1),
         ("claude-code", "claude-x", 1),
@@ -520,7 +520,7 @@ def _write_settings(paths: Paths, data: object) -> None:
             {"sources": [{"name": "a", "agent": "codex", "root": "/x", "enabled": "false"}]},
             "sources[0].enabled must be true or false",
         ),
-        ({"sources": [{"name": "a", "agent": "cursor", "root": "/x"}]}, "must be one of"),
+        ({"sources": [{"name": "a", "agent": "windsurf", "root": "/x"}]}, "must be one of"),
         ({"exclude": ["/a"]}, "exclude must be a mapping"),
         ({"exclude": {"paths": "/a"}}, "exclude.paths must be a list"),
         ({"exclude": {"paths": ["a/b"]}}, "not absolute"),
@@ -691,7 +691,7 @@ def test_install_into_settings_that_are_not_json_changes_nothing(cocomem_home: P
         result = runner.invoke(app, [command, "claude-code", "--profile", str(profile)])
         assert result.exit_code == 1 and "is not valid JSON" in result.output
         assert [p.name for p in profile.iterdir()] == ["settings.json"]
-    assert runner.invoke(app, ["install", "cursor", "--profile", str(profile)]).exit_code == 2
+    assert runner.invoke(app, ["install", "windsurf", "--profile", str(profile)]).exit_code == 2
 
 
 def test_install_uses_the_enabled_sources(cocomem_home: Paths) -> None:
@@ -751,7 +751,7 @@ def test_doctor_file_shows_what_a_session_file_gives(cocomem_home: Paths) -> Non
     missing = claude_file.with_name("22222222-2222-4222-8222-222222222222.jsonl")
     result = runner.invoke(app, ["doctor", "--file", str(missing)])
     assert result.exit_code == 2 and f"{missing} cannot be read: No such file" in result.output
-    result = runner.invoke(app, ["doctor", "--agent", "cursor", "--file", str(claude_file)])
+    result = runner.invoke(app, ["doctor", "--agent", "windsurf", "--file", str(claude_file)])
     assert result.exit_code == 2 and "claude-code, codex" in result.output
     damaged = codex_file.with_name(codex_file.name.replace("10-00-00", "11-00-00"))
     damaged.write_bytes(b"not zstd at all")

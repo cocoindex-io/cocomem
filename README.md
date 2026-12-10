@@ -10,7 +10,7 @@
 <h1 align="center">The log <em>is</em> the memory.</h1>
 
 <p align="center">
-  <b>cocomem gives Claude Code and Codex search over their own session history, fast and reliable. 2.4 - 4.7x answers right </b><br/>
+  <b>cocomem gives Claude Code, Codex, Gemini CLI, opencode and Cursor search over their own session history, fast and reliable. 2.4 - 4.7x answers right </b><br/>
   <sub>Nothing to curate &nbsp;·&nbsp; no model &nbsp;·&nbsp; runs on your machine</sub>
 </p>
 
@@ -122,7 +122,17 @@ uv tool install cocomem
 cocomem init
 ```
 
-`init` finds your agents' session folders, builds the index, starts a background process that keeps it current, and offers to connect Claude Code and Codex.
+`init` finds your agents' session folders, builds the index, starts a background process that keeps it current, and offers to connect your agents.
+
+| Agent | Sessions read from | `cocomem install <agent>` adds |
+|---|---|---|
+| Claude Code (`claude-code`) | `~/.claude/projects` | A skill, and two hooks in `settings.json` |
+| Codex (`codex`) | `~/.codex/sessions` and `archived_sessions` | An MCP server in `config.toml`, a section in `AGENTS.md` |
+| Gemini CLI (`gemini-cli`) | `~/.gemini/tmp/*/chats` | An MCP server in `settings.json`, a section in `GEMINI.md` |
+| opencode (`opencode`) | `~/.local/share/opencode/opencode.db` | An MCP server and an instructions file in `~/.config/opencode` |
+| Cursor (`cursor`) | Cursor's `globalStorage/state.vscdb` | An MCP server in `~/.cursor/mcp.json`, a skill in `~/.cursor/skills` |
+
+cocomem only reads these logs and databases. Sessions kept in a database (opencode, Cursor) are checked for changes every second. The benchmarks above were run with Claude Code.
 
 Then ask about earlier work in your usual prompt:
 
@@ -146,11 +156,11 @@ The agent searches, finds the earlier session, and answers with the records it c
   </picture>
 </p>
 
-- **One writer.** A background daemon watches the session folders, parses each file with an adapter for its agent, and writes rows to one SQLite database under `~/.cocomem`. It starts on first use and stops after three idle hours.
+- **One writer.** A background daemon watches the session folders (and polls the databases of opencode and Cursor), parses each session with an adapter for its agent, and writes rows to one SQLite database under `~/.cocomem`. It starts on first use and stops after three idle hours.
 - **Incremental.** Built on [CocoIndex](https://github.com/cocoindex-io/cocoindex): an ultra performant incremental process engine that materialize over unstructured data like sessions, codebase, meeting notes. Only process what changed for both source and code, and adapts to agent speed.
 - **Plain text, labeled.** Every event keeps its kind: `prompt`, `answer`, `tool_call`, `tool_result`. Search ranks what people and agents said above tool output. Known secret formats are replaced with `[redacted]`; long tool output is cut at 4,000 characters, and `read --raw` still shows the original.
 - **Full-text search and SQL.** No embeddings, no vector database. FTS5 over the events, and read-only SQL over all six tables.
-- **Your agent's tools.** The CLI, an MCP server (`cocomem mcp`), a skill, and two Claude Code hooks: a brief at session start and a pointer after compaction.
+- **Your agent's tools.** The CLI, an MCP server (`cocomem mcp`), a skill, and two Claude Code hooks: a brief at session start and a pointer after compaction. Other agents get the MCP server with instructions on when to use it.
 
 ## Search and read your history
 
@@ -173,7 +183,7 @@ Every hit has an address, `<session>:<seq>`, a kind, a time and the session titl
 
 ## Your data
 
-- **The index follows the source.** cocomem keeps no copy of your logs. When an agent deletes a session file, cocomem forgets that session, so each agent's own retention (Claude Code: `cleanupPeriodDays`) sets how far back you can search.
+- **The index follows the source.** cocomem keeps no copy of your logs. When an agent deletes a session, cocomem forgets it, so each agent's own retention (Claude Code: `cleanupPeriodDays`) sets how far back you can search.
 - **Leave things out** with `cocomem exclude add path '~/private/*'`, `exclude add project <id>` or `exclude add session <id>`. The session files are never touched.
 - **Everything is under `~/.cocomem`**, readable only by you. `cocomem reindex` throws the index away and builds it again.
 - **Telemetry.** cocomem sends nothing of its own. CocoIndex sends a few anonymous usage events when the daemon starts; its [telemetry page](https://cocoindex.io/docs/about/telemetry/) says what they contain and how to turn them off.
@@ -183,11 +193,11 @@ Every hit has an address, `<session>:<seq>`, a kind, a time and the session titl
 ```bash
 cocomem status | doctor                  # background process, sources, index; check the setup
 cocomem sources list|add|remove|enable|disable
-cocomem install|uninstall claude-code|codex
+cocomem install|uninstall <agent>        # claude-code, codex, gemini-cli, opencode, cursor
 cocomem daemon status|stop|restart|install|uninstall
 ```
 
-Not yet: Windows, Copilot Chat, Gemini CLI, opencode, Cursor.
+Not yet: Windows, GitHub Copilot, the Cursor CLI.
 
 ## Development
 

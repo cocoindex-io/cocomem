@@ -245,3 +245,8 @@ def is_installed(profile: Path) -> bool:
         isinstance(hooks.get(event), list) and _has_hook(hooks[event], command)
         for event, command in HOOKS.items()
     )
+
+
+def folder_for_root(root: Path) -> Path:
+    """A Claude Code source is a profile's ``projects`` folder; the profile is its parent."""
+    return root.parent

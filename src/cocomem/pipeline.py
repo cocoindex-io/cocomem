@@ -1,7 +1,8 @@
 """The CocoIndex app that keeps ``store.db`` in step with the session files.
 
 Run only by the daemon. One memoized component per session; each declares its rows into
-six SQLite tables that the CocoIndex connector creates and maintains.
+six SQLite tables that the CocoIndex connector creates and maintains. A source is a folder
+of session files, watched by CocoIndex, or an agent's database, polled here.
 """
 
 from __future__ import annotations
@@ -24,8 +25,9 @@ from cocoindex.connectors import sqlite as coco_sqlite
 from cocoindex.resources.file import FilePathMatcher
 
 from cocomem import adapters, ingest, schema
-from cocomem.adapters.base import Adapter
+from cocomem.adapters.base import Adapter, DatabaseAdapter
 from cocomem.daemon.protocol import PHASE_FAILED, PHASE_LIVE, PHASE_SCANNING
+from cocomem.model import SessionRows
 from cocomem.paths import Paths
 from cocomem.settings import ExcludeSpec, Settings, SourceSpec
 
@@ -46,6 +48,16 @@ LIVE_DEBOUNCE_MAX_WAIT = datetime.timedelta(seconds=2)
 
 # How many sessions are processed at once. Each holds its whole file in memory.
 MAX_INFLIGHT_SESSIONS = 8
+
+# How often the database of an agent that keeps its sessions in one is looked at. Only
+# when its files changed are its sessions listed again.
+DATABASE_POLL = datetime.timedelta(seconds=1)
+# A database is listed again in full this often even when its files look unchanged.
+DATABASE_RESCAN = datetime.timedelta(hours=1)
+# After a listing, the next waits at least this many times as long as the listing took, so
+# that listing a large database that its agent writes all the time (Cursor's, about 60 ms
+# for 300 MB) takes at most about 5% of one core.
+DATABASE_LISTING_SPACING = 20
 
 SessionTables = tuple[coco_sqlite.TableTarget[Any], ...]
 
@@ -211,6 +223,135 @@ class _SessionSubscriber:
                 del sessions[session_id]
 
 
+@dataclass(frozen=True)
+class DatabaseSession:
+    """One session in an agent's database, at one version.
+
+    The value of a session's component. The version is part of the value, so the memo of
+    the component holds until the session changes in the database.
+    """
+
+    db: str
+    session_id: str
+    version: str
+
+
+def _database_stamp(db: Path) -> tuple[tuple[int, int] | None, ...]:
+    """What tells that the database may have changed: the time and size of its files."""
+    stamp: list[tuple[int, int] | None] = []
+    for path in (db, db.with_name(db.name + "-wal")):
+        try:
+            st = path.stat()
+        except OSError:
+            stamp.append(None)
+        else:
+            stamp.append((st.st_mtime_ns, st.st_size))
+    return tuple(stamp)
+
+
+class DatabaseUnreadableError(RuntimeError):
+    """An agent's database cannot be listed now. A full pass that meets it stops, so that
+    the sessions of the database keep their rows."""
+
+
+class DatabaseSessions:
+    """The sessions of one agent database, as a CocoIndex ``LiveMapView``.
+
+    The agent writes the database; nothing tells cocomem when. So the database's files are
+    looked at every ``DATABASE_POLL``, and when they changed, its sessions are listed
+    again: a session whose version changed is passed on, and one that is gone is deleted.
+
+    A full pass (at the start, then every ``DATABASE_RESCAN``) runs only on a listing that
+    worked, because a full pass removes every session it does not see. While the database
+    cannot be read (locked for long, or in the middle of a migration), the rows of its
+    sessions stay as they are, and each poll tries again.
+    """
+
+    def __init__(self, adapter: DatabaseAdapter, db: Path) -> None:
+        self._adapter = adapter
+        self._db = db
+        self._listing: dict[str, str] = {}
+        # A listing made for the next full pass, so that the pass does not list again.
+        self._fresh: dict[str, str] | None = None
+
+    def _list(self) -> dict[str, str] | None:
+        """The sessions and their versions; None when the database cannot be read now.
+        A database that is not there has no sessions."""
+        if not self._db.exists():
+            return {}
+        try:
+            return self._adapter.list_sessions(self._db)
+        except Exception as e:  # noqa: BLE001 - whatever the database gives, try again later
+            log.warning("cannot list the sessions of %s: %s: %s", self._db, type(e).__name__, e)
+            return None
+
+    def _value(self, session_id: str, version: str) -> DatabaseSession:
+        return DatabaseSession(str(self._db), session_id, version)
+
+    def __aiter__(self) -> AsyncIterator[tuple[str, DatabaseSession]]:
+        return self._scan()
+
+    async def _scan(self) -> AsyncIterator[tuple[str, DatabaseSession]]:
+        listing, self._fresh = self._fresh, None
+        if listing is None:
+            listing = await asyncio.to_thread(self._list)
+        if listing is None:
+            raise DatabaseUnreadableError(f"cannot list the sessions of {self._db}")
+        self._listing = listing
+        for session_id in sorted(listing):
+            yield session_id, self._value(session_id, listing[session_id])
+
+    async def watch(self, subscriber: coco.LiveMapSubscriber[str, DatabaseSession]) -> None:
+        loop = asyncio.get_running_loop()
+        ready = False
+        stamp: tuple[tuple[int, int] | None, ...] | None = None  # of the last listing
+        last_full: float | None = None  # when the last full pass ran
+        while True:
+            full_due = last_full is None or loop.time() - last_full >= (
+                DATABASE_RESCAN.total_seconds()
+            )
+            # Taken before the listing, so that a change made while it runs is seen next.
+            new_stamp = _database_stamp(self._db)
+            if full_due or new_stamp != stamp:
+                started = loop.time()
+                listing = await asyncio.to_thread(self._list)
+                spacing = (loop.time() - started) * DATABASE_LISTING_SPACING
+                if listing is None:
+                    if not ready:
+                        # Ready with the rows of the last run; the next poll tries again.
+                        await subscriber.mark_ready()
+                        ready = True
+                elif full_due:
+                    stamp = new_stamp
+                    self._fresh = listing
+                    await subscriber.update_all()
+                    last_full = loop.time()
+                    if not ready:
+                        await subscriber.mark_ready()
+                        ready = True
+                else:
+                    stamp = new_stamp
+                    await self._apply(subscriber, listing)
+                await asyncio.sleep(max(0.0, spacing - DATABASE_POLL.total_seconds()))
+            await asyncio.sleep(DATABASE_POLL.total_seconds())
+
+    async def _apply(
+        self, subscriber: coco.LiveMapSubscriber[str, DatabaseSession], listing: dict[str, str]
+    ) -> None:
+        """Pass on what changed since the last listing."""
+        before, self._listing = self._listing, listing
+        handles: list[coco.ComponentMountHandle] = []
+        for session_id, version in listing.items():
+            if before.get(session_id) != version:
+                handles.append(
+                    await subscriber.update(session_id, self._value(session_id, version))
+                )
+        for session_id in before.keys() - listing.keys():
+            handles.append(await subscriber.delete(session_id))
+        for handle in handles:
+            await handle.ready()
+
+
 @coco.fn(memo=True)
 async def process_session(
     file: localfs.File,
@@ -231,6 +372,41 @@ async def process_session(
     )
     if rows is None:
         return  # declares nothing, so the session's rows are removed
+    _declare_rows(rows, tables)
+
+
+@coco.fn(memo=True)
+async def process_database_session(
+    session: DatabaseSession,
+    src: SourceSpec,
+    exclude: ExcludeSpec,
+    ingest_fp: str,
+    tables: SessionTables,
+) -> None:
+    adapter = adapters.adapter_for(src.agent)
+    if not isinstance(adapter, DatabaseAdapter):
+        raise TypeError(f"the agent {src.agent!r} does not keep its sessions in a database")
+    db = Path(session.db)
+    loop = asyncio.get_running_loop()
+    pool = coco.use_context(PARSE_POOL)
+    data = await loop.run_in_executor(pool, adapter.export_session, db, session.session_id)
+    if data is None:
+        return  # gone between the listing and now; declares nothing
+    rows = await loop.run_in_executor(
+        pool,
+        ingest.session_rows,
+        PurePath(session.session_id),
+        db,
+        data,
+        src,
+        exclude,
+        adapters.database_raw_path(db, session.session_id),
+    )
+    if rows is not None:
+        _declare_rows(rows, tables)
+
+
+def _declare_rows(rows: SessionRows, tables: SessionTables) -> None:
     by_table: dict[str, list[Any]] = {
         "sessions": [rows.session],
         "events": rows.events,
@@ -285,6 +461,16 @@ async def process_source(
     src: SourceSpec, exclude: ExcludeSpec, ingest_fp: str, tables: SessionTables
 ) -> None:
     adapter = adapters.adapter_for(src.agent)
+    if isinstance(adapter, DatabaseAdapter):
+        await coco.mount_each(
+            process_database_session,
+            DatabaseSessions(adapter, Path(src.root)),
+            src,
+            exclude,
+            ingest_fp,
+            tables,
+        )
+        return
     files = localfs.walk_dir(
         Path(src.root),
         recursive=True,
@@ -337,7 +523,10 @@ class Pipeline:
         """Current problems of sources, by name. Checked when asked."""
         out: dict[str, str] = {}
         for src in self._sources:
-            if not Path(src.root).is_dir():
+            if isinstance(adapters.adapter_for(src.agent), DatabaseAdapter):
+                if not Path(src.root).is_file():
+                    out[src.name] = f"{src.root} is not a file"
+            elif not Path(src.root).is_dir():
                 out[src.name] = f"{src.root} is not a directory"
         return out
 

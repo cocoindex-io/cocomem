@@ -36,19 +36,27 @@ def _path_matches(cwd: str, pattern: str) -> bool:
 
 
 def session_rows(
-    rel: PurePath, path: Path, data: bytes, src: SourceSpec, exclude: ExcludeSpec
+    rel: PurePath,
+    path: Path,
+    data: bytes,
+    src: SourceSpec,
+    exclude: ExcludeSpec,
+    raw_path: str | None = None,
 ) -> SessionRows | None:
-    """The rows of one session file, or None when it is excluded or holds no conversation.
+    """The rows of one session, or None when it is excluded or holds no conversation.
 
     ``rel`` is the file's path under the source root, as the walk of the root gives it:
-    the adapter reads the session id and the parent session from it. ``path`` is where the
-    bytes came from, and is stored as the session's ``raw_path``.
+    the adapter reads the session id and the parent session from it. For a session of a
+    database it is the session id. ``path`` is where the bytes came from: the session file,
+    or the database. ``raw_path`` is what is stored as the session's ``raw_path``, for
+    ``read --raw``; by default ``path``.
     """
-    raw = adapters.adapter_for(src.agent).parse(rel, data)
+    raw = adapters.adapter_for(src.agent).parse(rel, data, path)
     checkout = resolve_checkout(raw.cwd, raw.repo_url)
     if is_excluded(exclude, raw.session_id, raw.cwd, checkout.project_id):
         return None
-    rows = normalize.normalize(raw, checkout, src, str(path), path.name.endswith(".zst"))
+    compressed = raw_path is None and path.name.endswith(".zst")
+    rows = normalize.normalize(raw, checkout, src, raw_path or str(path), compressed)
     if not rows.events:
         return None  # only harness records, for example
     return rows
