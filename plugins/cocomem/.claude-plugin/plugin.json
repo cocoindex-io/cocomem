@@ -1,0 +1,23 @@
+{
+  "name": "cocomem",
+  "displayName": "cocomem",
+  "version": "0.1.3",
+  "description": "Search and read the history of past coding-agent sessions on this machine: what you asked and decided earlier, why a file was changed, how something was fixed before. Needs the cocomem command set up on the machine; see the repository README.",
+  "author": {
+    "name": "CocoIndex",
+    "url": "https://cocoindex.io"
+  },
+  "homepage": "https://github.com/cocoindex-io/cocomem",
+  "repository": "https://github.com/cocoindex-io/cocomem",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "session-history",
+    "search",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "cocoindex"
+  ]
+}
