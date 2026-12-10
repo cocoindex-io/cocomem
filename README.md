@@ -1,10 +1,21 @@
 # cocomem
 
-Give Claude Code and Codex a way to find your earlier conversations.
+The agent never has to "save a memory". The log is the memory. cocomem provides simple, cheap and fast search on codex and claude code sessions, just give the agent a database (sqlite) and the robust materialization to bridge the session and the database. Built on [CocoIndex](https://github.com/cocoindex-io/cocoindex), an ultra performant incremental engine to materialize unstructured data like sessions and code. 
 
-Ask why a file changed, how you fixed a bug last week, or what you decided in another session. cocomem lets your agent search the session logs already on your machine and read the relevant conversation. You don't need to write or maintain memory files.
 
-It runs locally, uses no model, and is built on [CocoIndex](https://github.com/cocoindex-io/cocoindex). Your sessions and index stay on your machine. CocoIndex sends a few anonymous usage events; its [telemetry page](https://cocoindex.io/docs/about/telemetry/) explains what they contain and how to turn them off.
+No vector database or other things.  2X cheaper than claude grep from session blob.
+
+
+**Your coding agent already wrote down everything it did. cocomem lets it read that back.** Claude Code and Codex save every session to disk. But Claude Code rarely looks at those files on its own: in our tests it opened them in about one run out of four, and the rest of the time it answered as if the past had never happened. cocomem fixes that. It indexes the session logs on your machine, with no model and nothing for you to write down, and the agent searches them itself. The result on LongMemEval and BEAM: Claude Code with cocomem gets **2.4–4.7×** more answers right than Claude Code alone, and with Opus 5.5 it scores the same as a Claude Code that was told exactly where its history is, at **50–80%** of the cost. Benchmark included.
+
+"""
+Letting an agent run SQL queries and FTS5 search over raw event logs sets the Pareto frontier on cost and accuracy, beating or matching both bare in-context learning (ICL) and specialised memory systems.
+"""
+See benchmark from [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)
+
+
+See [Benchmark](https://cocoindex.io/blogs/cocomem/#claude-code-with-and-without-cocomem) of this project:
+<img width="892" height="613" alt="Screenshot 2026-12-09 at 6 39 49 PM" src="https://github.com/user-attachments/assets/da1287f7-5371-4a7e-9ef1-7d27f84489a5" />
 
 ## Get started
 
@@ -69,7 +80,7 @@ cocomem query "<SQL>"                    # read-only SQL over the index
 
 Agents can use these commands through their shell or the MCP server (`cocomem mcp`). New records usually appear in the index within a second or two.
 
-## Your data
+## Index follows sessions, on your machine
 
 The index follows your session files. If an agent deletes a session file, cocomem removes it from the index too. How far back you can search depends on the agent's retention settings, such as Claude Code's `cleanupPeriodDays`.
 
@@ -138,10 +149,13 @@ uv run ruff check && uv run mypy src
 
 See [`specs/`](specs/) for the [proposal](specs/product_proposal.md), [design](specs/design.md), [testing plan](specs/testing_plan.md), and [observed log formats](specs/session_formats.md).
 
-## Current limitations
-
-cocomem doesn't yet support Windows, Copilot Chat, Gemini CLI, opencode, or Cursor. It doesn't use embeddings or LLM summaries.
 
 ## License
 
 Apache-2.0
+
+## Community & Support
+- Discord: Join the community on [discord](https://discord.com/invite/zpA9S2DR7s)
+- Privacy: See the [telemetry](https://cocoindex.io/docs/about/telemetry/) docs for what anonymous usage data cocoindex collects and how to opt out.
+- Social: we are on [x](https://x.com/cocoindex_io).
+  
