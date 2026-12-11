@@ -48,6 +48,7 @@ from builders import (
     session_rows,
     stable_id,
     to_bytes,
+    write_codex_compressed,
     write_fixtures,
 )
 from cocomem.adapters import adapter_for, all_adapters
@@ -881,13 +882,11 @@ def test_codex_truncated_and_corrupt_zst() -> None:
 # --- Codex: parsing ----------------------------------------------------------------------
 
 
-def test_codex_session_fields_plain_and_compressed() -> None:
+def test_codex_session_fields_plain_and_compressed(tmp_path: Path) -> None:
     adapter = CodexAdapter()
-    plain, packed = fixture_codex(), fixture_codex(compressed=True)
+    plain, packed = fixture_codex(), write_codex_compressed(tmp_path)
     raw = adapter.parse(PurePath(plain.relative_to(FIXTURE_CODEX_ROOT)), plain.read_bytes())
-    assert raw == adapter.parse(
-        PurePath(packed.relative_to(FIXTURE_CODEX_ROOT)), packed.read_bytes()
-    )
+    assert raw == adapter.parse(PurePath(packed.relative_to(tmp_path)), packed.read_bytes())
 
     assert raw.session_id == CODEX_SESSION_ID
     assert raw.parent_session_id is None
