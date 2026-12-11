@@ -877,7 +877,14 @@ def write_fixtures(
     write_jsonl(fixture_claude_main(claude_root), sample_claude_main())
     write_jsonl(fixture_claude_subagent(claude_root), sample_claude_subagent())
     write_jsonl(fixture_codex(codex_root), sample_codex())
-    write_zst(fixture_codex(codex_root, compressed=True), sample_codex())
+    # No compressed copy here: plugin catalogs scan the files a repository holds and refuse
+    # an archive they cannot open, zstd among them. Tests that need one call
+    # `write_codex_compressed` into their own folder.
+
+
+def write_codex_compressed(root: Path) -> Path:
+    """The Codex sample as Codex keeps an old session, a ``.jsonl.zst``, under ``root``."""
+    return write_zst(fixture_codex(root, compressed=True), sample_codex())
 
 
 if __name__ == "__main__":

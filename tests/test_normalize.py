@@ -43,6 +43,7 @@ from builders import (
     git_repo,
     git_worktree,
     session_rows,
+    write_codex_compressed,
 )
 from cocomem.identity import resolve_checkout
 from cocomem.model import Checkout, EventRow, RawBlock, RawRecord, RawSession, SessionRows
@@ -351,10 +352,11 @@ def test_claude_code_subagent_rows() -> None:
     ]
 
 
-def test_codex_session_rows(cocomem_home: Paths) -> None:
-    plain_path, packed_path = fixture_codex(), fixture_codex(compressed=True)
+def test_codex_session_rows(cocomem_home: Paths, tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex"
+    plain_path, packed_path = fixture_codex(), write_codex_compressed(codex_home)
     plain_rel = PurePath(plain_path.relative_to(FIXTURE_CODEX_ROOT))
-    packed_rel = PurePath(packed_path.relative_to(FIXTURE_CODEX_ROOT))
+    packed_rel = PurePath(packed_path.relative_to(codex_home))
 
     # The project comes from git.repository_url in the session header.
     checkout = resolve_checkout(
