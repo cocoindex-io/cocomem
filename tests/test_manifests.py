@@ -132,9 +132,23 @@ def test_directory_plugin_readme_and_icon() -> None:
     # automated review refuses.
     assert len(prose.split()) >= 40
     assert not any(word in readme.lower() for word in POLICY_WORDS)
+    # cocomem sends nothing of its own, but CocoIndex in the daemon does: the README says so.
+    assert "network connection is made" not in prose
+    assert "anonymous usage events" in prose
     icon = (DIRECTORY / ".claude-plugin" / "icon.png").read_bytes()
     assert icon[:8] == b"\x89PNG\r\n\x1a\n" and icon[12:16] == b"IHDR"
     width, height = struct.unpack(">II", icon[16:24])
     # A square PNG, 512 to 2048 px on each side, under 2 MB.
     assert width == height and 512 <= width <= 2048, (width, height)
     assert len(icon) < 2 * 1024 * 1024
+
+
+def test_codex_interface() -> None:
+    """Codex and the Codex plugin lists read the interface from the portable manifest."""
+    interface = _json("plugin.json")["extensions"]["com.openai"]["interface"]
+    assert interface["displayName"] == "cocomem"
+    assert 0 < len(interface["shortDescription"]) <= 64
+    icon = ROOT / interface["composerIcon"]
+    assert icon.is_file() and icon.suffix == ".svg"
+    # The lists refuse an icon over 50 KB.
+    assert icon.stat().st_size <= 50 * 1024

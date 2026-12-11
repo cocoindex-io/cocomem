@@ -1,6 +1,6 @@
 {
   "name": "cocomem",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Search and read the history of past coding-agent sessions on this machine. Needs the cocomem CLI: `uv tool install cocomem` and `cocomem init`. Adds the cocomem MCP server, instructions and skill.",
   "mcpServers": {
     "cocomem": {
