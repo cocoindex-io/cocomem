@@ -154,6 +154,26 @@ These add what `cocomem install <agent>` adds, so use one or the other. The `coc
 
 </details>
 
+<details>
+<summary><b>Or run it in Docker</b></summary>
+<br/>
+
+The image holds cocomem, its index and the MCP server; your agents' session folders come in as read-only mounts at the places the agents keep them:
+
+```bash
+docker build -f docker/Dockerfile -t cocomem .
+docker run -i --rm \
+  -v ~/.claude:/root/.claude:ro \
+  -v ~/.codex:/root/.codex:ro \
+  -v ~/.gemini:/root/.gemini:ro \
+  -v cocomem-data:/var/cocomem \
+  cocomem
+```
+
+Mount only the folders you have; for opencode mount `~/.local/share/opencode` at `/root/.local/share/opencode`, and for Cursor its `User/globalStorage` folder at `/root/.config/Cursor/User/globalStorage`. The first start indexes the mounts before the server answers, and later starts reuse the index in the `cocomem-data` volume. That `docker run` line is an MCP server of type stdio for any agent, and any other cocomem command runs the same way, for example `docker run --rm -v ... cocomem search --all "retry logic"`.
+
+</details>
+
 Then ask about earlier work in your usual prompt:
 
 <p align="center">
