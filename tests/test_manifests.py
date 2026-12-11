@@ -15,6 +15,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from cocomem import telemetry
 from cocomem.integrations import _files, claude_code, cursor, gemini_cli
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,7 +66,10 @@ def test_mcp_server_entries_match_install() -> None:
     gemini = _json("gemini-extension.json")
     assert gemini["mcpServers"] == {gemini_cli.SERVER_NAME: gemini_cli.SERVER}
     assert gemini["contextFileName"] == "GEMINI.md"
-    assert _json("mcp.json")["mcpServers"] == {"cocomem": {"type": "stdio", **expected}}
+    # The portable plugin's server turns CocoIndex's usage events off: Hermes's catalog wants
+    # them opt-in, and Hermes starts the server with a filtered environment.
+    portable = {"type": "stdio", **expected, "env": {telemetry.ENV_DISABLE: "1"}}
+    assert _json("mcp.json")["mcpServers"] == {"cocomem": portable}
 
 
 def test_claude_plugin_hooks_match_install() -> None:

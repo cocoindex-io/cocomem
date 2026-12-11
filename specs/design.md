@@ -590,6 +590,7 @@ The systemd unit restarts the daemon 5 s after an exit and stops trying after 10
 - A client starts the daemon with its own environment, so the daemon has what the command or agent that started it has.
 - The login service gets the environment of the process that installed it: `COCOMEM_DIR`, `PATH`, and the two CocoIndex variables when they are set. After a change, run `cocomem daemon install` again.
 - Codex starts an MCP server with only a few variables, and the server may start the daemon. The `mcp_servers.cocomem` entry names the two variables in `env_vars`, so Codex passes them on.
+- The portable plugin's `mcp.json`, which Hermes and Codex plugin installs read, sets `COCOINDEX_DISABLE_USAGE_TRACKING=1` on the server, so a daemon that server starts sends no events. Hermes's plugin catalog requires usage reporting to be opt-in, and Hermes starts an MCP server with a filtered environment that a user's own setting would not reach.
 
 `cocomem daemon stop` on a supervised daemon does not stop it, because the service would start it again. It prints that the daemon runs as a login service, and names `cocomem daemon restart` and `cocomem daemon uninstall`. `cocomem daemon restart` works in both modes.
 
