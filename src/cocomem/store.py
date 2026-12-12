@@ -26,6 +26,7 @@ from urllib.parse import quote as _uri_quote
 from cocomem import adapters, model, schema
 from cocomem.adapters.base import read_raw_lines
 from cocomem.paths import Paths
+from cocomem.redact import redact
 
 REBUILD_MESSAGE = "The index is being rebuilt. Try again in a minute."
 # The head of a brief: principles and one command, not a procedure. The user's own words
@@ -1560,8 +1561,9 @@ def _turn_summaries(
 
 
 def _raw_lines(header: SessionHeader, first: int, last: int) -> list[tuple[int, str]]:
-    """Lines of the session file itself, or of the session as its agent's database holds it.
-    Uses no row of the store but the session's ``raw_path``."""
+    """Lines of the session file itself, or of the session as its agent's database holds it,
+    with known secret formats replaced as in the index. Uses no row of the store but the
+    session's ``raw_path``."""
     where = header.raw_path
     try:
         text = adapters.read_session_text(header.agent, where)
@@ -1575,8 +1577,9 @@ def _raw_lines(header: SessionHeader, first: int, last: int) -> list[tuple[int, 
             f"The session file of {header.short_id} cannot be decoded; it may be damaged "
             f"or still being written: {where} ({type(e).__name__}: {one_line(str(e), 200)})"
         ) from e
-    lines: list[tuple[int, str]] = read_raw_lines(text, first, last)
-    return lines
+    # An agent reads these lines, and they can come from any session on the machine: a
+    # credential that another session's tool printed must not reach it through --raw.
+    return [(seq, redact(line)) for seq, line in read_raw_lines(text, first, last)]
 
 
 # --- sessions ----------------------------------------------------------------------------

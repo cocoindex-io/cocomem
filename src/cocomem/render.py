@@ -397,7 +397,9 @@ def render_read(result: ReadResult, as_json: bool = False) -> str:
 
     span = f"records {result.first_seq}-{result.last_seq}"
     if result.raw:
-        lines.append(f"Raw lines of {span}, as the agent wrote them (line number, tab, line):")
+        lines.append(
+            f"Raw lines of {span}, as the agent wrote them but redacted (line number, tab, line):"
+        )
         if not result.raw_lines:
             lines.append("The file has no line in this range.")
         lines.extend(f"{line.seq}\t{line.text}" for line in result.raw_lines)

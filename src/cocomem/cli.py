@@ -218,7 +218,7 @@ def read(
     source: SourceOpt = None,
     max_chars: Annotated[int, typer.Option(help="Stop after about this much output.")] = 8000,
     event_chars: Annotated[int, typer.Option(help="Cut each event at this length.")] = 2000,
-    raw: Annotated[bool, typer.Option("--raw", help="The original log lines.")] = False,
+    raw: Annotated[bool, typer.Option("--raw", help="The original log lines, redacted.")] = False,
     as_json: JsonOpt = False,
 ) -> None:
     """Read records of a session, verbatim. With only a session, list its turns."""

@@ -1323,7 +1323,8 @@ def test_read_windows_and_raw(
         assert sid(1) in text
         assert json.loads(render.render_read(overview, as_json=True))["turns"][1]["turn"] == 1
 
-        # Raw lines come from the file: no redaction, and lines with no event are there too.
+        # Raw lines come from the file, redacted like the index, and lines with no event are
+        # there too.
         raw = store.read(reader, f"{short}:4", around=1, raw=True)
         assert raw.raw and raw.events == []
         assert [(line.seq, line.text) for line in raw.raw_lines] == [
@@ -1332,9 +1333,10 @@ def test_read_windows_and_raw(
             (5, raw_lines[5]),
         ]
         no_event = store.read(reader, short, from_seq=9, to_seq=9, raw=True)
-        assert [line.text for line in no_event.raw_lines] == [raw_lines[9]]
-        assert SECRET in render.render_read(no_event)
-        assert f"9\t{raw_lines[9]}" in render.render_read(no_event)
+        redacted = json.dumps({"type": "system", "token": "[redacted]"})
+        assert [line.text for line in no_event.raw_lines] == [redacted]
+        assert SECRET not in render.render_read(no_event)
+        assert f"9\t{redacted}" in render.render_read(no_event)
         everything = store.read(reader, short, raw=True)
         assert [line.seq for line in everything.raw_lines] == list(range(12))
         assert (everything.first_seq, everything.last_seq) == (0, 11)

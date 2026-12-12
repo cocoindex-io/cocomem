@@ -175,7 +175,7 @@ def create_server(cwd: str | None = None) -> MCPServer:
             "With only a session, returns its header and list of turns, up to max_chars; "
             "turns_from starts the list at a later turn. "
             "turn selects one whole turn; from_seq and to_seq select a range of records. "
-            "raw returns the original log lines, complete and unredacted. "
+            "raw returns the original log lines, uncapped, with known secret formats redacted. "
             "When the output is cut, its last line names the command that continues; "
             "call read again with its from_seq and to_seq, or its turns_from."
         ),
