@@ -689,7 +689,7 @@ cocomem read <session>[:<seq>] [--around N] [--turn T] [--from A] [--to B] [--ki
 - Each event is printed with its address, kind, tool and time. An event's text is cut at `--event-chars`, with a note of how much was left out.
 - Every form of range is first turned into a first and a last line number: `:<seq> --around N` is `seq − N` to `seq + N`; `--turn T` is that turn's `first_seq` to `last_seq`; `--from A` without `--to` ends at the last line of the session.
 - A record is printed whole or not at all. The first record of the range is always printed. Before each later record, if the output so far plus that record would pass `--max-chars`, output stops and prints the command that continues: `cocomem read <session> --from <seq of that record> --to <last line of the range>`, with the same `--kind`, `--source`, `--max-chars`, `--event-chars` and `--raw`. That command covers exactly the rest of this range in the same mode, and it starts at a later record, so following it always moves forward and ends.
-- `--raw` prints the original lines of the range, not redacted and not capped. It reads the session's `raw_path` from the start and counts lines (decompressing a `.zst` file), so it works for every line, including lines that produced no event. If the file is gone, it says so and exits with status 1.
+- `--raw` prints the original lines of the range, not capped. Known secret formats are replaced as in the index (`redact.py`, line by line): an agent reads these lines, and they can come from any session on the machine. It reads the session's `raw_path` from the start and counts lines (decompressing a `.zst` file), so it works for every line, including lines that produced no event. If the file is gone, it says so and exits with status 1.
 
 **sessions.**
 
