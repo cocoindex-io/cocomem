@@ -21,7 +21,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import unquote, urlparse
 
 from cocomem.adapters.base import iter_records, open_database, parse_json, typed_text_kind
@@ -45,7 +45,7 @@ from cocomem.model import (
 )
 
 # The data folders of the Gemini home that hold conversations, one per form of Antigravity.
-DATA_FOLDERS = ("antigravity", "antigravity-cli", "antigravity-ide")
+_DATA_FOLDERS = ("antigravity", "antigravity-cli", "antigravity-ide")
 _BRAIN = "brain"
 _LOGS = (".system_generated", "logs")
 # The transcripts of a conversation, the one to read first.
@@ -88,7 +88,21 @@ _PATH_KEYS = ("Path", "AbsolutePath")
 _MCP_TOOL = "call_mcp_tool"
 
 
-def gemini_folder() -> Path:
+class _Call(NamedTuple):
+    """A tool call of a model step, as a result that answers it needs it."""
+
+    id: str
+    tool: str | None
+
+
+class _Message(NamedTuple):
+    """A message one conversation sent to another."""
+
+    sender: str  # the sender's conversation id
+    text: str
+
+
+def _gemini_folder() -> Path:
     """``~/.gemini``: Antigravity's data folders and its configuration are under it."""
     return Path.home() / ".gemini"
 
@@ -97,8 +111,8 @@ class AntigravityAdapter:
     agent = "antigravity"
 
     def default_roots(self) -> list[Path]:
-        home = gemini_folder()
-        return [home / name for name in DATA_FOLDERS if (home / name / _BRAIN).is_dir()]
+        home = _gemini_folder()
+        return [home / name for name in _DATA_FOLDERS if (home / name / _BRAIN).is_dir()]
 
     def is_dir_included(self, rel_dir: PurePath) -> bool:
         """Only ``brain/<conversation>/.system_generated/logs``: a conversation's folder
@@ -140,7 +154,7 @@ class AntigravityAdapter:
         compact = rel_path.name == _COMPACT
         # The tool calls of the last planner step, and the step's index: a result names
         # neither its call nor its tool, only its own index.
-        calls: list[tuple[str, str | None]] = []
+        calls: list[_Call] = []
         planner_index: object = None
         n_results = 0
         for seq, obj in iter_records(data, raw):
@@ -165,7 +179,7 @@ class AntigravityAdapter:
                 message = _message(obj)
                 if message is not None and not raw.records and raw.started_by is None:
                     # A conversation that begins with a message was started by its sender.
-                    raw.parent_session_id, raw.started_by = message[0], STARTED_BY_AGENT
+                    raw.parent_session_id, raw.started_by = message.sender, STARTED_BY_AGENT
                 blocks = _system_blocks(obj, message, raw.parent_session_id)
             else:
                 raw.n_unknown_records += 1
@@ -205,7 +219,7 @@ def _user_blocks(step: dict[str, Any], typed_kind: str, typed: bool) -> list[Raw
     return blocks
 
 
-def _message(step: dict[str, Any]) -> tuple[str, str] | None:
+def _message(step: dict[str, Any]) -> _Message | None:
     """The sender and the text of a message another conversation sent, when a system step
     holds one: a subagent's brief, or what a subagent told the conversation that started it.
     """
@@ -214,29 +228,28 @@ def _message(step: dict[str, Any]) -> tuple[str, str] | None:
     if start < 0 or end < start:
         return None
     match = _MESSAGE_RE.fullmatch(content[start + len(_SYSTEM_OPEN) : end].strip())
-    return (match.group(1), match.group(2).strip()) if match is not None else None
+    return _Message(match.group(1), match.group(2).strip()) if match is not None else None
 
 
 def _system_blocks(
-    step: dict[str, Any], message: tuple[str, str] | None, parent: str | None
+    step: dict[str, Any], message: _Message | None, parent: str | None
 ) -> list[RawBlock]:
     """A message from the conversation's parent is its task; one from any other conversation
     is an agent's message. Any other system step is a note of Antigravity's."""
     if message is None:
         text = _str(step.get("content"))
         return [RawBlock(kind=KIND_INJECTED, text=text)] if text else []
-    sender, text = message
-    if not text:
+    if not message.text:
         return []
-    if sender == parent:
-        return [RawBlock(kind=KIND_TASK, text=text)]
-    return [RawBlock(kind=KIND_AGENT_MESSAGE, text=f"from {sender}\n{text}")]
+    if message.sender == parent:
+        return [RawBlock(kind=KIND_TASK, text=message.text)]
+    return [RawBlock(kind=KIND_AGENT_MESSAGE, text=f"from {message.sender}\n{message.text}")]
 
 
 def _planner_blocks(
     step: dict[str, Any], seq: int, compact: bool
-) -> tuple[list[RawBlock], list[tuple[str, str | None]]]:
-    """The blocks of a model step, and its tool calls as (call id, tool)."""
+) -> tuple[list[RawBlock], list[_Call]]:
+    """The blocks of a model step, and its tool calls."""
     blocks: list[RawBlock] = []
     thinking = _str(step.get("thinking"))
     if thinking and thinking.strip():
@@ -244,17 +257,17 @@ def _planner_blocks(
     answer = _str(step.get("content"))
     if answer and answer.strip():
         blocks.append(RawBlock(kind=KIND_ANSWER, text=answer))
-    calls: list[tuple[str, str | None]] = []
+    calls: list[_Call] = []
     tool_calls = step.get("tool_calls")
     for index, call in enumerate(tool_calls if isinstance(tool_calls, list) else []):
         # The transcript gives a call no id. The line and the place in it are one.
         call_id = f"{seq}:{index}"
         if not isinstance(call, dict):
-            calls.append((call_id, None))  # keeps the place of the calls after it
+            calls.append(_Call(call_id, None))  # keeps the place of the calls after it
             continue
         block = _tool_call_block(call, call_id, compact)
         blocks.append(block)
-        calls.append((call_id, block.tool))
+        calls.append(_Call(call_id, block.tool))
     return blocks, calls
 
 
@@ -307,8 +320,8 @@ def _file_ops(name: str | None, tool_input: dict[str, Any]) -> list[tuple[str, s
 
 
 def _call_of(
-    calls: list[tuple[str, str | None]], planner_index: object, step_index: object, n_results: int
-) -> tuple[str, str | None] | None:
+    calls: list[_Call], planner_index: object, step_index: object, n_results: int
+) -> _Call | None:
     """The call a result answers: Antigravity logs the results of a model step after it,
     in the order of the calls, so the result at index ``i`` answers call ``i - p - 1`` of
     the step at ``p``. A call that was not valid is logged ahead of the others, which is
@@ -320,8 +333,7 @@ def _call_of(
     return calls[index] if 0 <= index < len(calls) else None
 
 
-def _result_block(step: dict[str, Any], call: tuple[str, str | None] | None) -> RawBlock:
-    call_id, tool = call if call is not None else (None, None)
+def _result_block(step: dict[str, Any], call: _Call | None) -> RawBlock:
     # The result of a shell command has the command's exit code; a command that failed is
     # a step that is done.
     exit_code = step.get("exit_code")
@@ -329,8 +341,8 @@ def _result_block(step: dict[str, Any], call: tuple[str, str | None] | None) -> 
     return RawBlock(
         kind=KIND_TOOL_RESULT,
         text=_str(step.get("content")) or "",
-        tool=tool,
-        tool_call_id=call_id,
+        tool=call.tool if call is not None else None,
+        tool_call_id=call.id if call is not None else None,
         is_error=failed or _enum(step.get("status"), _STATUS_PREFIX) in _FAILED_STATUSES,
     )
 
