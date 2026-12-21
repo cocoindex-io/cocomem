@@ -1,6 +1,6 @@
 # Session retrieval: cocomem and AtMem on LongMemEval V1-S
 
-This is a retrieval-only comparison of cocomem 0.1.5 with another local session-history tool, [AtMem](https://github.com/aetna000/atmem) (its 2.9 session-history build). It asks one question: does the tool's search put the right past session near the top? No model reads the hits and nothing is graded, so it says nothing about answer accuracy. The answer-accuracy runs in [`bench/longmemeval/`](../longmemeval/) and [specs/benchmark_plan.md](../../specs/benchmark_plan.md) measure something else and are not repeated here.
+This is a retrieval-only comparison of cocomem 0.1.5 with another local session-history tool, [AtMem](https://github.com/aetna000/atmem) (version 2.9.0). It asks one question: does the tool's search put the right past session near the top? No model reads the hits and nothing is graded, so it says nothing about answer accuracy. The answer-accuracy runs in [`bench/longmemeval/`](../longmemeval/) and [specs/benchmark_plan.md](../../specs/benchmark_plan.md) measure something else and are not repeated here.
 
 ## Method
 
@@ -55,7 +55,7 @@ The two tie on knowledge-update and single-session-assistant, and on R_any@10 wi
 ## Data and reproduction
 
 - Per-question results (ids only, no question or session text), the full report and run metadata: [huggingface.co/datasets/atmem/session-retrieval-atmem-vs-cocomem-v1s](https://huggingface.co/datasets/atmem/session-retrieval-atmem-vs-cocomem-v1s).
-- Harness: [`benchmarks/session_history`](https://github.com/aetna000/atmem/tree/release/2.9/benchmarks/session_history) in the AtMem repository. It needs no model and no API key:
+- Harness: [`benchmarks/session_history`](https://github.com/aetna000/atmem/tree/v2.9.0/benchmarks/session_history) in the AtMem repository. It needs no model and no API key:
 
 ```bash
 python -m benchmarks.session_history.run --bench-dir <dir> --systems cocomem --cocomem-venv <dir>/cocomem-venv --jobs 4 --run-name v1s-full
