@@ -276,6 +276,33 @@ def test_rows_of_a_session(db: Db) -> None:
     assert echo == []
 
 
+def test_a_shell_command_fails_by_its_exit_code(db: Db) -> None:
+    sid = db.session("ses_x")
+    db.part(sid, db.message(sid, "user"), type="text", text="run the tests")
+    step = db.message(sid, "assistant")
+    # opencode completes the call whatever the command's exit code is.
+    for call_id, command, metadata in (
+        ("x1", "make build", {"exit": 0}),
+        ("x2", "make test", {"exit": 2}),
+        ("x3", "make serve", {"exit": None}),  # stopped: it has no exit code
+        ("x4", "make lint", {}),
+    ):
+        db.tool(sid, step, "bash", call_id, {"command": command}, metadata=metadata)
+    db.tool(sid, step, "acme_run", "x5", {}, metadata={"exit": 1})  # not the shell tool
+    data = OpencodeAdapter().export_session(db.path, sid)
+    assert data is not None
+    src = SourceSpec(name="opencode", agent="opencode", root=str(db.path))
+    rows = ingest.session_rows(PurePath(sid), db.path, data, src, ExcludeSpec())
+    assert rows is not None
+    assert [(c.command, c.ok) for c in rows.commands] == [
+        ("make build", 1),
+        ("make test", 0),
+        ("make serve", 1),
+        ("make lint", 1),
+    ]
+    assert [e.is_error for e in rows.events if e.kind == KIND_TOOL_RESULT] == [0, 1, 0, 0, 0]
+
+
 def test_a_patch_without_a_shell_command_changes_nothing(db: Db) -> None:
     sid = db.session("ses_p")
     db.part(sid, db.message(sid, "user"), type="text", text="look")
