@@ -208,7 +208,7 @@ Also present, not used: `session_share`, `workspace`, `permission`, `todo`, `acc
 
 Any other type counts as unknown.
 
-**Tool parts.** One part holds the call and its result. `state.status` is `pending`, `running`, `completed` or `error`; `state.input` is the call's input; a completed call has `output` (text), `title`, `metadata`, `time: {start, end}`; a failed one has `error` (text). Tool names and their input fields:
+**Tool parts.** One part holds the call and its result. `state.status` is `pending`, `running`, `completed` or `error`; `state.input` is the call's input; a completed call has `output` (text), `title`, `metadata`, `time: {start, end}`; a failed one has `error` (text). A shell command that ended with 1 is `completed` too: `metadata.exit` of a `bash` call is its exit code (null when the command was stopped), and cocomem takes one that is not 0 as a failed result. Tool names and their input fields:
 
 | Tool | Input fields | Use |
 |---|---|---|

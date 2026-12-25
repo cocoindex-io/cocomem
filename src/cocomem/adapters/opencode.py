@@ -381,6 +381,7 @@ def _tool_blocks(part: dict[str, Any]) -> list[RawBlock]:
     call_id = _str(part.get("callID"))
     state = _dict(part.get("state"))
     tool_input = _dict(state.get("input"))
+    metadata = _dict(state.get("metadata"))
     call = RawBlock(
         kind=KIND_TOOL_CALL,
         text=render_tool_input(tool or "", tool_input),
@@ -392,16 +393,19 @@ def _tool_blocks(part: dict[str, Any]) -> list[RawBlock]:
         command = tool_input.get("command")
         call.shell_command = command if isinstance(command, str) else None
     else:
-        call.file_ops = _file_ops(tool or "", tool_input, _dict(state.get("metadata")))
+        call.file_ops = _file_ops(tool or "", tool_input, metadata)
     blocks = [call]
     status = state.get("status")
     if status == "completed":
         output = state.get("output")
+        # A shell command that failed is a call that completed: its exit code tells.
+        exit_code = metadata.get("exit") if tool == "bash" else None
         blocks.append(
             RawBlock(
                 kind=KIND_TOOL_RESULT,
                 text=output if isinstance(output, str) else _compact_json(output),
                 tool_call_id=call_id,
+                is_error=isinstance(exit_code, int) and exit_code != 0,
             )
         )
     elif status == "error":
